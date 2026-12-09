@@ -64,14 +64,26 @@ pub fn invoke(
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    // Windows has no process groups: a Job Object holds the agent and everything it starts, so `stop` can end them
+    // all, and they die with the job if this process does. The agent starts suspended and runs only once it is in
+    // the job, so nothing it starts can slip out.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(job::CREATE_SUSPENDED);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return Outcome::Failed(format!("could not start {bin}: {e}")),
     };
-    // Windows has no process groups: a Job Object holds the agent and everything it starts, so `stop` can end them
-    // all, and they die with the job if this process does.
     #[cfg(windows)]
     let job = job::Job::holding(&child);
+    #[cfg(windows)]
+    if !job::resume(&child) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Outcome::Failed(format!("could not start {bin}: it would not resume"));
+    }
     let mut last_tick = std::time::Instant::now();
     let status = loop {
         match child.try_wait() {
@@ -127,18 +139,50 @@ mod job {
     use std::os::windows::io::AsRawHandle;
     use std::process::Child;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
         SetInformationJobObject, TerminateJobObject,
     };
+    pub use windows_sys::Win32::System::Threading::CREATE_SUSPENDED;
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    /// Let a child created with CREATE_SUSPENDED run. std keeps no thread handle, so find its threads.
+    pub fn resume(child: &Child) -> bool {
+        // SAFETY: the snapshot and thread handles are opened and closed here; the entry is zeroed with its size set.
+        unsafe {
+            let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+            if snapshot == INVALID_HANDLE_VALUE {
+                return false;
+            }
+            let mut entry: THREADENTRY32 = std::mem::zeroed();
+            entry.dwSize = size_of::<THREADENTRY32>() as u32;
+            let mut resumed = false;
+            let mut more = Thread32First(snapshot, &mut entry);
+            while more != 0 {
+                if entry.th32OwnerProcessID == child.id() {
+                    let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
+                    if !thread.is_null() {
+                        resumed |= ResumeThread(thread) != u32::MAX;
+                        CloseHandle(thread);
+                    }
+                }
+                more = Thread32Next(snapshot, &mut entry);
+            }
+            CloseHandle(snapshot);
+            resumed
+        }
+    }
 
     pub struct Job(HANDLE);
 
     impl Job {
-        /// A job that holds `child` and every process it starts from now on. None when Windows refuses; the
-        /// caller then falls back to ending the direct child only.
+        /// A job that holds `child` and every process it starts. None when Windows refuses; the caller then
+        /// falls back to ending the direct child only.
         pub fn holding(child: &Child) -> Option<Job> {
             // SAFETY: plain Win32 calls on handles owned here; the info struct is zeroed and then filled in.
             unsafe {
@@ -230,12 +274,8 @@ mod windows_tests {
         false
     }
 
-    // The agent is a PowerShell that starts `ping` (the tool the agent started) and then waits. When the deadline
-    // passes, the agent and the tool must both be gone: killing only the direct child leaves `ping` running.
-    #[test]
-    fn deadline_stops_the_whole_process_tree() {
-        let tmp = tempfile::tempdir().unwrap();
-        let agent = Agent {
+    fn powershell_agent() -> Agent {
+        Agent {
             name: "tree".into(),
             command: [
                 "powershell",
@@ -250,7 +290,32 @@ mod windows_tests {
             sessions: vec![],
             usage: UsageKind::None,
             path: None,
-        };
+        }
+    }
+
+    // The agent starts suspended so it can be put in the job first; it must still run to the end afterwards.
+    #[test]
+    fn an_agent_that_finishes_on_its_own_still_succeeds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outcome = invoke(
+            &powershell_agent(),
+            &Matcher::new(&[]),
+            "Set-Content -Path done.txt -Value ok",
+            tmp.path(),
+            &tmp.path().join("log.txt"),
+            Local::now() + chrono::Duration::seconds(60),
+            &mut || {},
+        );
+        assert_eq!(outcome, Outcome::Ok);
+        assert!(tmp.path().join("done.txt").exists());
+    }
+
+    // The agent is a PowerShell that starts `ping` (the tool the agent started) and then waits. When the deadline
+    // passes, the agent and the tool must both be gone: killing only the direct child leaves `ping` running.
+    #[test]
+    fn deadline_stops_the_whole_process_tree() {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = powershell_agent();
         let script = "$p = Start-Process -PassThru -WindowStyle Hidden -FilePath ping \
                       -ArgumentList '-n','120','127.0.0.1'; \
                       Set-Content -Path tool.pid -Value $p.Id; Start-Sleep -Seconds 120";
