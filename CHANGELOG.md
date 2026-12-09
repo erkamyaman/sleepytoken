@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Homebrew: `Formula/sleepytoken.rb` installs the macOS and Linux release binaries, and every release now ships a matching `sleepytoken.rb` made by `scripts/homebrew-formula.mjs` (#24, #36 by @qinghuanandejiangshi).
+
 ## 1.0.4 (2026-12-08)
 
 - README: tasks you give it don't have to be code. Posts, docs or a demo video end up as files, and nothing is ever posted for you.
