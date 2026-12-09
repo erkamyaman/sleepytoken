@@ -638,6 +638,7 @@ dependencies = [
  "tempfile",
  "toml",
  "walkdir",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

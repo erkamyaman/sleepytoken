@@ -27,6 +27,9 @@ walkdir = "3"
 [dev-dependencies]
 tempfile = "3"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
 [profile.release]
 lto = "thin"
 strip = true
