@@ -9,7 +9,7 @@ rust-version = "1.97"
 keywords = ["claude-code", "codex", "agents", "tokens", "autonomous"]
 categories = ["command-line-utilities", "development-tools"]
 repository = "https://github.com/erkamyaman/sleepytoken"
-exclude = ["npm/", ".github/", "scripts/", "docs/"]
+exclude = ["npm/", "Formula/", ".github/", "scripts/", "docs/"]
 
 [dependencies]
 anyhow = "1"
