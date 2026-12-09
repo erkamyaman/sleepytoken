@@ -187,7 +187,11 @@ fn model_arg(command: &[String]) -> Option<&str> {
     None
 }
 
-fn select_agy_group<'a>(groups: &'a [Value], model: Option<&str>) -> Option<&'a Value> {
+fn select_agy_group<'a>(
+    groups: &'a [Value],
+    model: Option<&str>,
+    now: DateTime<Local>,
+) -> Option<&'a Value> {
     if let Some(m) = model {
         let needle = m.to_ascii_lowercase();
         let by_text = groups.iter().find(|g| {
@@ -230,16 +234,16 @@ fn select_agy_group<'a>(groups: &'a [Value], model: Option<&str>) -> Option<&'a 
     let mut best: Option<&Value> = None;
     let mut best_min = f64::INFINITY;
     for g in groups {
-        let min_frac = g
+        let min_left = g
             .get("buckets")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|b| b.get("remaining_fraction").and_then(Value::as_f64))
+            .filter_map(|b| parse_agy_bucket(b, now).map(|(left, _, _)| left))
             .fold(f64::INFINITY, f64::min);
-        if best.is_none() || min_frac < best_min {
+        if best.is_none() || min_left < best_min {
             best = Some(g);
-            best_min = min_frac;
+            best_min = min_left;
         }
     }
     best.or_else(|| groups.first())
@@ -272,7 +276,7 @@ pub fn agy_json(text: &str, model: Option<&str>, now: DateTime<Local>) -> Option
     if groups.is_empty() {
         return None;
     }
-    let group = select_agy_group(groups, model)?;
+    let group = select_agy_group(groups, model, now)?;
     let buckets = group.get("buckets")?.as_array()?;
 
     let mut usage = Usage::default();
@@ -480,6 +484,40 @@ mod tests {
         assert_eq!(model, Some("claude-opus-5.5"));
         let usage = agy_json(&payload.to_string(), model, now).unwrap();
         assert!((usage.left_percent.unwrap() - 85.0).abs() < 0.01);
+        assert_eq!(
+            usage.note.as_deref(),
+            Some("from agy usage (Claude and GPT models)")
+        );
+    }
+
+    #[test]
+    fn agy_ignores_expired_zero_group_when_picking_most_constrained() {
+        let now = Local::now();
+        let past = (now - chrono::Duration::minutes(10)).to_rfc3339();
+        let future = (now + chrono::Duration::minutes(30)).to_rfc3339();
+        let payload = serde_json::json!({
+            "status": "SUCCESS",
+            "command": {
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [
+                                {"window": "5h", "remaining_fraction": 0.0, "reset_time": past}
+                            ]
+                        },
+                        {
+                            "name": "Claude and GPT models",
+                            "buckets": [
+                                {"window": "5h", "remaining_fraction": 0.01, "reset_time": future}
+                            ]
+                        }
+                    ]
+                }
+            }
+        });
+        let usage = agy_json(&payload.to_string(), None, now).unwrap();
+        assert!((usage.left_percent.unwrap() - 1.0).abs() < 0.01);
         assert_eq!(
             usage.note.as_deref(),
             Some("from agy usage (Claude and GPT models)")

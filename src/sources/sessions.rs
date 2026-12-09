@@ -195,7 +195,13 @@ fn absorb(value: &Value, session: &mut Session, depth: usize) {
                     absorb(&map["message"], session, depth + 1);
                     return;
                 }
-                let text = text_of(map);
+                let raw_text = text_of(map);
+                let is_agy_user = map.get("type").and_then(Value::as_str) == Some("USER_INPUT");
+                let text = if is_agy_user {
+                    unwrap_user_request(&raw_text)
+                } else {
+                    raw_text.as_str()
+                };
                 if role == Role::User
                     && (text.contains("[SCHEDULED TASK")
                         || text.contains("Rules for this unattended run (the user is asleep")
@@ -205,7 +211,7 @@ fn absorb(value: &Value, session: &mut Session, depth: usize) {
                 {
                     session.scripted = true;
                 }
-                let clean = clean_text(&text);
+                let clean = clean_text(text);
                 if !clean.is_empty() {
                     match role {
                         Role::User => {
@@ -269,7 +275,7 @@ fn unwrap_user_request(text: &str) -> &str {
 }
 
 pub fn clean_text(text: &str) -> String {
-    let mut stripped = strip_tagged_blocks(unwrap_user_request(text));
+    let mut stripped = strip_tagged_blocks(text);
     if let Some(i) = stripped.find(RELAYED) {
         stripped = stripped[i + RELAYED.len()..].to_string();
         if let Some(end) = stripped.find(RELAYED_END) {
@@ -371,6 +377,10 @@ mod tests {
             Some("Sure, here is a plan for the tracker.")
         );
         assert_eq!(s.cwd.as_deref(), Some(Path::new("/tmp/x")));
+
+        let tagged = r#"{"type":"user","message":{"role":"user","content":"Fix handling of <USER_REQUEST>test</USER_REQUEST> in the XML parser."}}"#;
+        let s = read_file(&write(dir.path(), "tagged.jsonl", tagged)).unwrap();
+        assert_eq!(s.users, ["Fix handling of  in the XML parser."]);
     }
 
     #[test]

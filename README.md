@@ -116,7 +116,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 | Claude Code | `claude -p`, edits accepted, `git push`, `gh` and publishing blocked | its session logs: limit messages and reset time |
 | Codex | `codex exec --sandbox workspace-write` | its session files: 5-hour and weekly windows, used percent and reset time |
 | Gemini CLI | `gemini --approval-mode yolo` | its quota message |
-| Antigravity CLI (`agy`) | `agy -p --dangerously-skip-permissions --sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
+| Antigravity CLI (`agy`) | `agy -p --mode accept-edits --sandbox`, `proceed-in-sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
 | Grok CLI | `grok --prompt` | its limit message |
 | Cursor | `cursor-agent -p --force` | its limit message |
 | Copilot CLI | `copilot -p --allow-all-tools`, `git push` denied | its limit message |

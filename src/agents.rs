@@ -94,11 +94,12 @@ const BUILTINS: &[Builtin] = &[
             "agy",
             "-p",
             "{prompt}",
-            "--dangerously-skip-permissions",
+            "--mode",
+            "accept-edits",
             "--sandbox",
             "--disable-slash-commands",
             "--settings",
-            r#"{"permissions":{"deny":["command(git push)","command(gh)","command(npm publish)","command(cargo publish)"]}}"#,
+            r#"{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","permissions":{"deny":["command(git push)","command(gh)","command(npm publish)","command(cargo publish)"]}}"#,
         ],
         limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED", r"(?i)5-hour limit"],
         sessions: &[(
@@ -319,8 +320,10 @@ command = ["/bin/echo"]
         let argv = agy.argv("hi");
         assert!(argv.contains(&"-p".to_string()));
         assert!(argv.contains(&"hi".to_string()));
+        assert!(argv.contains(&"--mode".to_string()));
+        assert!(argv.contains(&"accept-edits".to_string()));
         assert!(argv.contains(&"--sandbox".to_string()));
-        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
+        assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(agents.iter().any(|a| a.name == "grok"));
     }
 }
