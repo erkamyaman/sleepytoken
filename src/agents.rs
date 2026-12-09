@@ -7,6 +7,7 @@ use crate::util;
 pub enum UsageKind {
     Codex,
     Claude,
+    Agy,
     None,
 }
 
@@ -86,6 +87,26 @@ const BUILTINS: &[Builtin] = &[
         limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED"],
         sessions: &[("~/.gemini/tmp", &["json"], Some("/chats/"))],
         usage: UsageKind::None,
+    },
+    Builtin {
+        name: "agy",
+        command: &[
+            "agy",
+            "-p",
+            "{prompt}",
+            "--dangerously-skip-permissions",
+            "--sandbox",
+            "--disable-slash-commands",
+            "--settings",
+            r#"{"permissions":{"deny":["command(git push)","command(gh)","command(npm publish)","command(cargo publish)"]}}"#,
+        ],
+        limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED", r"(?i)5-hour limit"],
+        sessions: &[(
+            "~/.gemini/antigravity-cli/brain",
+            &["jsonl"],
+            Some("transcript.jsonl"),
+        )],
+        usage: UsageKind::Agy,
     },
     Builtin {
         name: "grok",
@@ -293,6 +314,13 @@ command = ["/bin/echo"]
         assert_eq!(codex.command, ["codex", "exec", "{prompt}"]);
         let local = agents.iter().find(|a| a.name == "local").unwrap();
         assert_eq!(local.argv("hi").last().unwrap(), "hi");
+        let agy = agents.iter().find(|a| a.name == "agy").unwrap();
+        assert_eq!(agy.usage, UsageKind::Agy);
+        let argv = agy.argv("hi");
+        assert!(argv.contains(&"-p".to_string()));
+        assert!(argv.contains(&"hi".to_string()));
+        assert!(argv.contains(&"--sandbox".to_string()));
+        assert!(argv.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(agents.iter().any(|a| a.name == "grok"));
     }
 }

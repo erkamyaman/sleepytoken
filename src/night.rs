@@ -60,7 +60,9 @@ fn refresh_report(shared: &Mutex<Shared>, night: &Path) {
     let _ = report::write(night, &s.tasks, &s.agents, s.start, Local::now());
 }
 
-const PREFERENCE: &[&str] = &["claude", "codex", "gemini", "cursor", "copilot", "grok"];
+const PREFERENCE: &[&str] = &[
+    "claude", "codex", "agy", "gemini", "cursor", "copilot", "grok",
+];
 
 pub fn usage_line(agent: &Agent, usage: &Usage) -> String {
     let now = Local::now();
@@ -624,7 +626,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let started = Local::now();
         let deadline =
             (started + chrono::Duration::minutes(opts.run_minutes as i64)).min(opts.wake);
-        let live_usage = agent.usage == crate::agents::UsageKind::Codex;
+        let live_usage = matches!(
+            agent.usage,
+            crate::agents::UsageKind::Codex | crate::agents::UsageKind::Agy
+        );
         let mut last_save = std::time::Instant::now();
         let mut last_check = std::time::Instant::now();
         let mut low_saved = false;

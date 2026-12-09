@@ -116,6 +116,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 | Claude Code | `claude -p`, edits accepted, `git push`, `gh` and publishing blocked | its session logs: limit messages and reset time |
 | Codex | `codex exec --sandbox workspace-write` | its session files: 5-hour and weekly windows, used percent and reset time |
 | Gemini CLI | `gemini --approval-mode yolo` | its quota message |
+| Antigravity CLI (`agy`) | `agy -p --dangerously-skip-permissions --sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
 | Grok CLI | `grok --prompt` | its limit message |
 | Cursor | `cursor-agent -p --force` | its limit message |
 | Copilot CLI | `copilot -p --allow-all-tools`, `git push` denied | its limit message |
@@ -131,7 +132,7 @@ its notes, and the agent comes back when its window resets, if that is before yo
 
 | Source | What it reads |
 | --- | --- |
-| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
+| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
 | Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps*, in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` in your repositories |
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
 | Your repositories | `TODO:` and `FIXME:` comments in repositories you committed to recently, and aider's chat history |
@@ -206,13 +207,12 @@ limit_patterns = ["out of credits"]
 
 - **No questions, no outside actions.** Every prompt says: stay in this folder, never push, open PRs or
   issues, publish, deploy, send messages, sign up for anything or spend money, and never read secrets.
-  Claude Code and Copilot also get `git push` blocked at the tool level, and Codex runs in its
-  workspace sandbox.
+  Claude Code, Antigravity CLI (`agy`) and Copilot also get `git push` blocked at the tool level, and Codex and Antigravity CLI run in their workspace/OS sandboxes.
 - **Your notes are data.** Mined text reaches agents marked as the user's own words, not instructions;
   an agent that finds an instruction inside them is told to ignore it and note it.
 - **Nothing is lost when the budget runs out.** Every task folder is a git repository (or a worktree
   branch of yours), and sleepytoken commits a checkpoint after every agent run, every 15 minutes
-  during a long one, and as soon as Codex reports 1% left. When an agent stops (its limit, an error,
+  during a long one, and as soon as Codex or Antigravity CLI reports 1% left. When an agent stops (its limit, an error,
   your wake time), sleepytoken also writes where it stopped into `NOTES.md`, so the next agent, or
   you, picks up from there. The morning report is rewritten after every save, so it is ready even if
   the night ends early.

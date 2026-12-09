@@ -134,6 +134,8 @@ fn absorb_line(line: &str, session: &mut Session) {
         || line.contains("\"assistant\"")
         || line.contains("\"gemini\"")
         || line.contains("\"model\"")
+        || line.contains("\"USER_INPUT\"")
+        || line.contains("\"PLANNER_RESPONSE\"")
         || (session.cwd.is_none() && line.contains("\"cwd\""));
     if !interesting || line.contains("\"isSidechain\":true") {
         return;
@@ -169,8 +171,10 @@ fn role_of(map: &serde_json::Map<String, Value>) -> Option<Role> {
     for key in ["role", "type", "author", "speaker"] {
         if let Some(r) = map.get(key).and_then(Value::as_str) {
             match r {
-                "user" | "human" => return Some(Role::User),
-                "assistant" | "gemini" | "model" | "ai" | "bot" => return Some(Role::Assistant),
+                "user" | "human" | "USER_INPUT" => return Some(Role::User),
+                "assistant" | "gemini" | "model" | "ai" | "bot" | "PLANNER_RESPONSE" => {
+                    return Some(Role::Assistant);
+                }
                 _ => {}
             }
         }
@@ -192,7 +196,13 @@ fn absorb(value: &Value, session: &mut Session, depth: usize) {
                     return;
                 }
                 let text = text_of(map);
-                if role == Role::User && text.contains("[SCHEDULED TASK") {
+                if role == Role::User
+                    && (text.contains("[SCHEDULED TASK")
+                        || text.contains("Rules for this unattended run (the user is asleep")
+                        || text.contains(
+                            "You are choosing work for an unattended overnight run of coding agents.",
+                        ))
+                {
                     session.scripted = true;
                 }
                 let clean = clean_text(&text);
@@ -247,8 +257,19 @@ fn text_of(map: &serde_json::Map<String, Value>) -> String {
 const RELAYED: &str = "The user sent a new message while you were working:";
 const RELAYED_END: &str = "This is how Claude Code surfaces messages";
 
+fn unwrap_user_request(text: &str) -> &str {
+    const OPEN: &str = "<USER_REQUEST>";
+    const CLOSE: &str = "</USER_REQUEST>";
+    if let Some(start) = text.find(OPEN)
+        && let Some(end) = text[start + OPEN.len()..].find(CLOSE)
+    {
+        return &text[start + OPEN.len()..start + OPEN.len() + end];
+    }
+    text
+}
+
 pub fn clean_text(text: &str) -> String {
-    let mut stripped = strip_tagged_blocks(text);
+    let mut stripped = strip_tagged_blocks(unwrap_user_request(text));
     if let Some(i) = stripped.find(RELAYED) {
         stripped = stripped[i + RELAYED.len()..].to_string();
         if let Some(end) = stripped.find(RELAYED_END) {
@@ -376,5 +397,26 @@ mod tests {
             s.last_assistant.as_deref(),
             Some("Done, created index.html.")
         );
+    }
+
+    #[test]
+    fn reads_agy_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nbuild a menu bar monitor for leftover quota\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\n2026-12-09\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nignored\n</USER_SETTINGS_CHANGE>"}"#,
+            r#"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command"}]}"#,
+            r#"{"step_index":2,"source":"MODEL","type":"GENERIC","content":"should be ignored tool output"}"#,
+            r#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"Drafted the menu bar monitor plan."}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "transcript.jsonl", &body)).unwrap();
+        assert_eq!(s.users, ["build a menu bar monitor for leftover quota"]);
+        assert_eq!(
+            s.last_assistant.as_deref(),
+            Some("Drafted the menu bar monitor plan.")
+        );
+
+        let scripted = r#"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\nRead TASK.md.\nRules for this unattended run (the user is asleep and will read your work in the morning):\n</USER_REQUEST>"}"#;
+        assert!(read_file(&write(dir.path(), "scripted.jsonl", scripted)).is_none());
     }
 }

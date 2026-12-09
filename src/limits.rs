@@ -73,7 +73,7 @@ pub fn parse_reset(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> 
 
     let within = re(
         &IN,
-        r"(?i)(?:try again in|resets? in|available in|retry in|wait)\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)",
+        r"(?i)(?:try again in|resets? in|refresh(?:es)? in|available in|retry in|wait)\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)",
     );
     if let Some(c) = within.captures_iter(text).last() {
         let part = re(
@@ -191,6 +191,8 @@ mod tests {
         assert_eq!(t, now + Duration::minutes(150));
         let t = parse_reset("quota exceeded, retry in 45s", now).unwrap();
         assert_eq!(t, now + Duration::seconds(45));
+        let t = parse_reset("it will fully refresh in 4 hours, 58 minutes.", now).unwrap();
+        assert_eq!(t, now + Duration::minutes(4 * 60 + 58));
     }
 
     #[test]
