@@ -41,46 +41,76 @@ fn is_heading(line: &str) -> bool {
 /// blocks), keeping line numbers. A block counts only when its own end marker comes
 /// before the next heading, as in Org, so an unclosed example hides nothing.
 fn mask_blocks<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    let mut out = lines.to_vec();
-    let mut i = 0;
-    while i < lines.len() {
-        if !lines[i].trim_start().starts_with("#+") {
-            i += 1;
-            continue;
+    // End marker a line opens a block with, if any.
+    fn opener(line: &str) -> Option<String> {
+        let t = line.trim_start();
+        if !t.starts_with("#+") {
+            return None;
         }
-        let t = lines[i].trim().to_ascii_lowercase();
-        let end_marker = if let Some(rest) = t.strip_prefix("#+begin_") {
+        let t = t.trim_end().to_ascii_lowercase();
+        if let Some(rest) = t.strip_prefix("#+begin_") {
             Some(format!(
                 "#+end_{}",
                 rest.split_whitespace().next().unwrap_or("")
             ))
         } else if t.starts_with("#+begin:") {
-            Some("#+end:".to_string())
+            Some("#+end:".into())
         } else {
             None
-        };
-        if let Some(end_marker) = end_marker {
-            let close = lines[i + 1..]
-                .iter()
-                .take_while(|l| !is_heading(l))
-                .position(|l| {
-                    let l = l.trim().to_ascii_lowercase();
-                    if end_marker == "#+end:" {
-                        l.starts_with("#+end:")
-                    } else {
-                        l == end_marker
-                    }
-                });
-            if let Some(n) = close {
-                let end = i + 1 + n;
-                for line in &mut out[i..=end] {
-                    *line = "";
-                }
-                i = end + 1;
-                continue;
+        }
+    }
+    // Marker a line closes a block with, if any.
+    fn closer(line: &str) -> Option<String> {
+        let t = line.trim();
+        if !t.starts_with("#+") {
+            return None;
+        }
+        let t = t.to_ascii_lowercase();
+        if t.starts_with("#+end:") {
+            Some("#+end:".into())
+        } else {
+            t.starts_with("#+end_").then_some(t)
+        }
+    }
+
+    let mut out = lines.to_vec();
+    let mut section_start = 0;
+    while section_start < lines.len() {
+        let section_end = (section_start + 1..lines.len())
+            .find(|&i| is_heading(lines[i]))
+            .unwrap_or(lines.len());
+        // Closers of this section by marker, in order: one pass, no rescans.
+        let mut closers: std::collections::HashMap<String, std::collections::VecDeque<usize>> =
+            std::collections::HashMap::new();
+        for (i, line) in lines
+            .iter()
+            .enumerate()
+            .take(section_end)
+            .skip(section_start)
+        {
+            if let Some(marker) = closer(line) {
+                closers.entry(marker).or_default().push_back(i);
             }
         }
-        i += 1;
+        let mut i = section_start;
+        while i < section_end {
+            if let Some(marker) = opener(lines[i])
+                && let Some(queue) = closers.get_mut(&marker)
+            {
+                while queue.front().is_some_and(|&c| c <= i) {
+                    queue.pop_front();
+                }
+                if let Some(end) = queue.pop_front() {
+                    for line in &mut out[i..=end] {
+                        *line = "";
+                    }
+                    i = end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        section_start = section_end;
     }
     out
 }
@@ -106,22 +136,26 @@ fn keywords(lines: &[&str]) -> Keywords {
             .map(|w| w.split('(').next().unwrap_or(w))
             .filter(|w| !w.is_empty())
             .collect();
-        let (mut before, after) = match words.iter().position(|w| *w == "|") {
+        // As in Org: words after `|` are done; with no `|`, the last word is done;
+        // `|` with nothing after it makes no word of that sequence done.
+        let (before, after) = match words.iter().position(|w| *w == "|") {
             Some(bar) => (words[..bar].to_vec(), words[bar + 1..].to_vec()),
-            None => (words.clone(), Vec::new()),
+            None => match words.split_last() {
+                Some((last, rest)) => (rest.to_vec(), vec![*last]),
+                None => (Vec::new(), Vec::new()),
+            },
         };
-        let mut seq_done = after;
-        if seq_done.is_empty()
-            && let Some(last) = before.pop()
-        {
-            seq_done.push(last);
-        }
         open.extend(before.into_iter().map(String::from));
-        done.extend(seq_done.into_iter().map(String::from));
+        done.extend(after.into_iter().map(String::from));
     }
     if open.is_empty() && done.is_empty() {
         open.push("TODO".into());
         done.push("DONE".into());
+    } else if done.is_empty()
+        && let Some(last) = open.pop()
+    {
+        // No done state anywhere in the file: Org makes the last keyword one.
+        done.push(last);
     }
     Keywords { open, done }
 }
@@ -170,9 +204,13 @@ fn heading<'a>(line: &'a str, kw: &Keywords) -> Option<Heading<'a>> {
         keyword = Some(first);
         rest = after.trim();
     }
-    // Priority cookie, e.g. [#A].
-    if rest.len() >= 4 && rest.starts_with("[#") && rest.as_bytes().get(3) == Some(&b']') {
-        rest = rest[4..].trim_start();
+    // Priority cookie: [#A] or a number such as [#27].
+    if let Some(after) = rest.strip_prefix("[#")
+        && let Some(end) = after.find(']')
+        && end > 0
+        && after[..end].chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        rest = after[end + 1..].trim_start();
     }
     let comment = rest == "COMMENT" || rest.starts_with("COMMENT ");
     if comment {
@@ -229,7 +267,9 @@ fn latest_date(lines: &[&str]) -> Option<DateTime<Local>> {
     let today = Local::now().date_naive();
     let mut best: Option<NaiveDate> = None;
     for line in lines {
-        for c in date_re().captures_iter(line) {
+        // Links are read as their text first, so a target like [[2020-01-01][…]] is no date.
+        let line = plain(line);
+        for c in date_re().captures_iter(&line) {
             let (Ok(y), Ok(m), Ok(d)) = (c[1].parse(), c[2].parse(), c[3].parse()) else {
                 continue;
             };
@@ -601,9 +641,10 @@ fn is_archive(p: &Path) -> bool {
 /// Every regular `.org` file under the org folders (a folder may also be a single file).
 pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
     let mut files = Vec::new();
-    // Folders reached through several symlinks are walked once.
-    let mut visited: HashSet<PathBuf> = HashSet::new();
     for dir in org_dirs(cfg) {
+        // Within one folder, a subfolder reached through several symlinks is walked
+        // once. Each configured folder keeps its own depth allowance.
+        let mut visited: HashSet<PathBuf> = HashSet::new();
         if dir.is_file() {
             files.push(dir);
             continue;
@@ -658,6 +699,8 @@ pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
         items.extend(parse(&body, "org", &util::tilde(path), when, cfg.days()));
     }
     // Ranking compares every pair of items: keep the strongest ones from huge trees.
+    // Ranking drops texts under 12 characters; drop them first so they take no slot.
+    items.retain(|i| ideas::redact(&i.text).trim().len() >= 12);
     if items.len() > MAX_ITEMS {
         items.sort_by(|a, b| ideas::base_score(b).total_cmp(&ideas::base_score(a)));
         items.truncate(MAX_ITEMS);
@@ -950,6 +993,32 @@ Some notes text here that is long enough to be a note snippet.
             ]
         );
         assert_eq!(items[1].weight, 2.0);
+    }
+
+    #[test]
+    fn keyword_sequences_follow_org() {
+        let kw = keywords(&["#+TODO: TODO VERIFY |", "#+TODO: NEXT | DONE"]);
+        assert_eq!(kw.open, ["TODO", "VERIFY", "NEXT"]);
+        assert_eq!(kw.done, ["DONE"]);
+        let kw = keywords(&["#+TODO: A B", "#+TODO: C | D"]);
+        assert_eq!(kw.open, ["A", "C"]);
+        assert_eq!(kw.done, ["B", "D"]);
+        assert!(
+            texts("* TODO [#27] COMMENT Retired rollout\n** TODO Open child here\n").is_empty()
+        );
+    }
+
+    #[test]
+    fn link_targets_are_not_dates_and_unclosed_blocks_are_linear() {
+        let body = "* A fresh design note linking the old one\nFollow-up to [[2020-01-01][the original outage]] where polling overloaded the database.\n";
+        assert_eq!(texts(body).len(), 1);
+        let many = format!(
+            "* Notes\n{}* TODO Still found after many openers\n",
+            "#+begin_example\n".repeat(50_000)
+        );
+        let start = std::time::Instant::now();
+        assert_eq!(texts(&many), ["TODO: Still found after many openers"]);
+        assert!(start.elapsed().as_secs() < 5);
     }
 
     #[test]
