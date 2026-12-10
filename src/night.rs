@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -22,6 +22,7 @@ use crate::util;
 
 pub struct Options {
     pub prompt: Option<String>,
+    pub start_at: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub only_agents: Option<Vec<String>>,
     pub dry_run: bool,
@@ -77,14 +78,17 @@ fn night_dir(out: &Path, date: &str) -> PathBuf {
 }
 
 fn keep_awake() {
-    if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-        let _ = Command::new("caffeinate")
-            .args(["-i", "-w", &std::process::id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
+    static AWAKE: Once = Once::new();
+    AWAKE.call_once(|| {
+        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
+            let _ = Command::new("caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn sleep_until(when: DateTime<Local>) {
@@ -96,6 +100,33 @@ fn sleep_until(when: DateTime<Local>) {
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    let now = Local::now();
+    if opts.wake <= opts.start_at.unwrap_or(now) {
+        bail!("the wake time has already passed");
+    }
+    if let Some(start_at) = opts.start_at
+        && start_at > now
+    {
+        if opts.dry_run {
+            ui::step(&format!(
+                "dry run: would wait until {} before starting (until {})",
+                start_at.format("%a %H:%M"),
+                opts.wake.format("%a %H:%M")
+            ));
+        } else {
+            let _ = ctrlc::set_handler(runner::request_stop);
+            keep_awake();
+            ui::step(&format!(
+                "waiting until {} to start (keeping awake · Ctrl-C cancels)",
+                start_at.format("%a %H:%M")
+            ));
+            sleep_until(start_at);
+            if runner::stopped() {
+                ui::step("cancelled before start");
+                return Ok(());
+            }
+        }
+    }
     let start = Local::now();
     if opts.wake <= start {
         bail!("the wake time has already passed");

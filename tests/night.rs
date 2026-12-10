@@ -220,3 +220,35 @@ fn dry_run_starts_no_agent() {
         0
     );
 }
+
+#[test]
+fn dry_run_with_at_reports_schedule_without_waiting() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    let later = (chrono::Local::now() + chrono::Duration::hours(2))
+        .format("%H:%M")
+        .to_string();
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "--dry-run",
+            "--at",
+            &later,
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("would wait until"), "{stdout}");
+    assert!(stdout.contains("dry run"), "{stdout}");
+}
