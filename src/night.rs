@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -13,7 +13,7 @@ use crate::ideas::{self, Candidate};
 use crate::limits::Matcher;
 use crate::prompts;
 use crate::report;
-use crate::runner::{self, Outcome};
+use crate::runner::{self, Outcome, TickAction};
 use crate::sources;
 use crate::tasks::{self, Phase, Status, Task};
 use crate::ui;
@@ -22,6 +22,7 @@ use crate::util;
 
 pub struct Options {
     pub prompt: Option<String>,
+    pub start_at: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub only_agents: Option<Vec<String>>,
     pub dry_run: bool,
@@ -49,6 +50,7 @@ struct Shared {
     tasks: Vec<Task>,
     agents: Vec<AgentState>,
     candidates: Vec<Candidate>,
+    done_titles: Vec<String>,
     refilling: bool,
     no_more_ideas: bool,
     start: DateTime<Local>,
@@ -57,6 +59,7 @@ struct Shared {
 fn refresh_report(shared: &Mutex<Shared>, night: &Path) {
     let s = shared.lock().unwrap_or_else(|e| e.into_inner());
     save(night, &s.tasks);
+    tasks::remember_tasks(&s.tasks);
     if let Err(err) = report::write(night, &s.tasks, &s.agents, s.start, Local::now()) {
         ui::fail(&format!("failed to write report: {err}"));
     }
@@ -79,14 +82,17 @@ fn night_dir(out: &Path, date: &str) -> PathBuf {
 }
 
 fn keep_awake() {
-    if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-        let _ = Command::new("caffeinate")
-            .args(["-i", "-w", &std::process::id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
+    static AWAKE: Once = Once::new();
+    AWAKE.call_once(|| {
+        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
+            let _ = Command::new("caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn sleep_until(when: DateTime<Local>) {
@@ -95,9 +101,42 @@ fn sleep_until(when: DateTime<Local>) {
     }
 }
 
+fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
+    let reserve = agent.reserve_percent.filter(|r| *r > 0.0)?;
+    let left = usage.left_percent?;
+    (left <= reserve).then_some((left, reserve))
+}
+
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    let now = Local::now();
+    if opts.wake <= opts.start_at.unwrap_or(now) {
+        bail!("the wake time has already passed");
+    }
+    if let Some(start_at) = opts.start_at
+        && start_at > now
+    {
+        if opts.dry_run {
+            ui::step(&format!(
+                "dry run: would wait until {} before starting (until {})",
+                start_at.format("%a %H:%M"),
+                opts.wake.format("%a %H:%M")
+            ));
+        } else {
+            let _ = ctrlc::set_handler(runner::request_stop);
+            keep_awake();
+            ui::step(&format!(
+                "waiting until {} to start (keeping awake · Ctrl-C cancels)",
+                start_at.format("%a %H:%M")
+            ));
+            sleep_until(start_at);
+            if runner::stopped() {
+                ui::step("cancelled before start");
+                return Ok(());
+            }
+        }
+    }
     let start = Local::now();
     if opts.wake <= start {
         bail!("the wake time has already passed");
@@ -136,6 +175,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         .into_iter()
         .map(|agent| {
             let usage = usage::read(&agent);
+            let reserved = reserve_hit(&agent, &usage).is_some();
             AgentState {
                 blocked_until: usage.blocked_until.filter(|u| *u > start),
                 agent,
@@ -143,19 +183,46 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 runs: 0,
                 limits: 0,
                 failures_in_row: 0,
-                retired: false,
+                retired: reserved,
                 minutes: 0,
             }
         })
         .collect();
     for s in &states {
         log.emit("agent", &s.agent.name, "", &usage_line(&s.agent, &s.usage));
+        if let Some((left, reserve)) = reserve_hit(&s.agent, &s.usage) {
+            log.emit(
+                "idle",
+                &s.agent.name,
+                "",
+                &format!(
+                    "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                ),
+            );
+        }
     }
     keep_awake();
 
     let (items, reports) = sources::collect(cfg, &every);
     let snippets = items.len();
-    let candidates = ideas::rank(items, 60);
+    let history = tasks::load_history();
+    let done_texts: Vec<String> = history
+        .iter()
+        .flat_map(|h| {
+            let mut v = vec![h.title.clone()];
+            if !h.brief.is_empty() {
+                v.push(h.brief.clone());
+            }
+            v
+        })
+        .collect();
+    let done_titles: Vec<String> = history
+        .iter()
+        .rev()
+        .take(25)
+        .map(|h| h.title.clone())
+        .collect();
+    let candidates = ideas::rank(items, 60, &done_texts);
     let source_names: Vec<String> = reports
         .iter()
         .filter(|r| r.items > 0)
@@ -221,7 +288,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         let order = picker_order(&states, opts.picker.as_deref());
         let mut picked = false;
         for i in order {
-            if states[i].blocked_until.is_some() {
+            if states[i].blocked_until.is_some() || states[i].retired {
                 continue;
             }
             log.emit(
@@ -238,6 +305,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 &candidates,
                 want,
                 &task_list,
+                &done_titles,
                 &night,
                 opts.wake,
             ) {
@@ -321,6 +389,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         tasks: task_list,
         agents: states,
         candidates,
+        done_titles,
         refilling: false,
         no_more_ideas: false,
         start,
@@ -340,8 +409,10 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
 
     let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     save(&night, &shared.tasks);
+    tasks::remember_tasks(&shared.tasks);
     let summary = report::write(&night, &shared.tasks, &shared.agents, start, Local::now())?;
     log.emit("end", "", "", &summary);
+    report::notify(&summary, cfg.notify_url.as_deref());
     Ok(())
 }
 
@@ -365,18 +436,21 @@ fn pick(
     candidates: &[Candidate],
     count: usize,
     taken: &[Task],
+    done: &[String],
     night: &Path,
     wake: DateTime<Local>,
 ) -> std::result::Result<Vec<tasks::Pick>, Outcome> {
     let dir = night.join(".picker");
     std::fs::create_dir_all(&dir).map_err(|e| Outcome::Failed(e.to_string()))?;
     let titles: Vec<String> = taken.iter().map(|t| t.title.clone()).collect();
-    let prompt = prompts::pick(candidates, count, &titles);
+    let prompt = prompts::pick(candidates, count, &titles, done);
     let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
     let log = dir.join(format!("{:02}-{}.log", n + 1, agent.name));
     let deadline = (Local::now() + chrono::Duration::minutes(20)).min(wake);
     let matcher = Matcher::new(&agent.limit_patterns);
-    match runner::invoke(agent, &matcher, &prompt, &dir, &log, deadline, &mut || {}) {
+    match runner::invoke(agent, &matcher, &prompt, &dir, &log, deadline, &mut || {
+        TickAction::Continue
+    }) {
         Outcome::Ok => {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
             let picks = tasks::parse_picks(&text);
@@ -456,6 +530,21 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         if retired {
             break;
         }
+        if agent.reserve_percent.is_some() && agent.usage != crate::agents::UsageKind::None {
+            let current = usage::read(&agent);
+            if let Some((left, reserve)) = reserve_hit(&agent, &current) {
+                lock().agents[i].retired = true;
+                log.emit(
+                    "idle",
+                    me,
+                    "",
+                    &format!(
+                        "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                    ),
+                );
+                break;
+            }
+        }
         if let Some(until) = blocked {
             if until > now {
                 if until >= opts.wake {
@@ -508,9 +597,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 if ok {
                     s.refilling = true;
                 }
-                ok.then(|| (s.candidates.clone(), s.tasks.clone()))
+                ok.then(|| (s.candidates.clone(), s.tasks.clone(), s.done_titles.clone()))
             };
-            if let Some((candidates, taken)) = refill {
+            if let Some((candidates, taken, done_titles)) = refill {
                 let want = (opts.max_tasks - taken.len()).min(2);
                 log.emit(
                     "note",
@@ -518,7 +607,15 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     "",
                     &format!("{me} is choosing more work from your ideas"),
                 );
-                let result = pick(&agent, &candidates, want, &taken, night, opts.wake);
+                let result = pick(
+                    &agent,
+                    &candidates,
+                    want,
+                    &taken,
+                    &done_titles,
+                    night,
+                    opts.wake,
+                );
                 let mut s = lock();
                 s.refilling = false;
                 s.agents[i].runs += 1;
@@ -610,11 +707,18 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let mut last_save = std::time::Instant::now();
         let mut last_check = std::time::Instant::now();
         let mut low_saved = false;
-        let mut tick = || {
+        let mut tick = || -> TickAction {
             let mut low_reason = None;
-            if live_usage && !low_saved && last_check.elapsed() >= Duration::from_secs(60) {
+            let mut stop_for_reserve = false;
+            if live_usage && last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
-                if let Some(left) = usage::read(&agent).min_left_percent()
+                let current = usage::read(&agent);
+                if let Some((left, reserve)) = reserve_hit(&agent, &current) {
+                    low_saved = true;
+                    stop_for_reserve = true;
+                    low_reason = Some(format!("{left:.0}% left, reserve {reserve:.0}%"));
+                } else if !low_saved
+                    && let Some(left) = current.min_left_percent()
                     && left <= opts.save_at
                 {
                     low_reason = Some(format!("{left:.0}% left"));
@@ -630,7 +734,13 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 let detail = match tasks::checkpoint(&task.dir, &msg) {
                     tasks::Checkpoint::Saved(stat) => format!("{why} · {stat}"),
                     tasks::Checkpoint::NothingNew => format!("{why} · nothing new"),
-                    tasks::Checkpoint::Failed => return,
+                    tasks::Checkpoint::Failed => {
+                        return if stop_for_reserve {
+                            TickAction::Stop
+                        } else {
+                            TickAction::Continue
+                        };
+                    }
                 };
                 last_save = std::time::Instant::now();
                 if is_low {
@@ -638,6 +748,11 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 }
                 log.emit("saved", me, &task.slug, &detail);
                 refresh_report(shared, night);
+            }
+            if stop_for_reserve {
+                TickAction::Stop
+            } else {
+                TickAction::Continue
             }
         };
         let outcome = runner::invoke(
@@ -648,6 +763,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let st = &mut s.agents[i];
         st.runs += 1;
         st.minutes += (Local::now() - started).num_minutes();
+        let ended_externally = match &outcome {
+            Outcome::Timeout(at) => *at >= opts.wake || runner::stopped(),
+            _ => false,
+        };
         let mut retire = false;
         match &outcome {
             Outcome::Limit(reset) => {
@@ -669,7 +788,22 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 );
             }
             Outcome::Ok => st.failures_in_row = 0,
-            Outcome::Failed(_) | Outcome::Timeout => {
+            Outcome::Reserved => {
+                st.failures_in_row = 0;
+                st.retired = true;
+                log.emit(
+                    "idle",
+                    me,
+                    &task.slug,
+                    &format!(
+                        "reached its {:.0}% morning reserve · {} goes back in the queue",
+                        agent.reserve_percent.unwrap_or(0.0),
+                        task.slug
+                    ),
+                );
+            }
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Failed(_) | Outcome::Timeout(_) => {
                 st.failures_in_row += 1;
                 retire = st.failures_in_row >= 3;
                 st.retired = retire;
@@ -707,8 +841,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 t.failures += 1;
                 log.emit("fail", me, &t.slug, msg);
             }
-            Outcome::Timeout if Local::now() >= opts.wake || runner::stopped() => {}
-            Outcome::Timeout => {
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Timeout(_) => {
                 t.failures += 1;
                 log.emit(
                     "fail",
@@ -717,7 +851,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     &format!("still running after {} min, stopped it", opts.run_minutes),
                 );
             }
-            Outcome::Limit(_) => {}
+            Outcome::Limit(_) | Outcome::Reserved => {}
         }
         if t.status != Status::Done && (t.failures >= 3 || t.runs >= 12) {
             t.status = Status::Failed;
@@ -730,11 +864,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let stop_reason = match &outcome {
             Outcome::Ok => None,
             Outcome::Limit(_) => Some("it hit its usage limit"),
-            Outcome::Timeout if Local::now() >= opts.wake => {
-                Some("the night ended at your wake time")
-            }
-            Outcome::Timeout if runner::stopped() => Some("you stopped the night"),
-            Outcome::Timeout => Some("its run took too long"),
+            Outcome::Reserved => Some("it reached its morning budget reserve"),
+            Outcome::Timeout(at) if *at >= opts.wake => Some("the night ended at your wake time"),
+            Outcome::Timeout(_) if runner::stopped() => Some("you stopped the night"),
+            Outcome::Timeout(_) => Some("its run took too long"),
             Outcome::Failed(_) => Some("it exited with an error"),
         };
         if let Some(why) = stop_reason {
@@ -799,5 +932,32 @@ mod tests {
         );
         let none = vec![task("x", Status::Done, None, 1)];
         assert_eq!(choose(&none, "claude", PeerAvailability::Available), None);
+    }
+
+    #[test]
+    fn reserve_hit_respects_threshold_and_ignores_missing_usage() {
+        let mut agent = Agent {
+            name: "codex".into(),
+            command: vec![],
+            limit_patterns: vec![],
+            sessions: vec![],
+            usage: crate::agents::UsageKind::Codex,
+            reserve_percent: Some(20.0),
+            path: None,
+        };
+        let high = Usage {
+            left_percent: Some(45.0),
+            ..Default::default()
+        };
+        let low = Usage {
+            left_percent: Some(20.0),
+            ..Default::default()
+        };
+        let unknown = Usage::default();
+        assert_eq!(reserve_hit(&agent, &high), None);
+        assert_eq!(reserve_hit(&agent, &low), Some((20.0, 20.0)));
+        assert_eq!(reserve_hit(&agent, &unknown), None);
+        agent.reserve_percent = None;
+        assert_eq!(reserve_hit(&agent, &low), None);
     }
 }

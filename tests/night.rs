@@ -68,6 +68,7 @@ command = ["sh", "{steady}", "{{prompt}}"]
 fn sleepytoken(root: &Path, config: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sleepytoken"));
     cmd.env("SLEEPYTOKEN_HOME", root.join("state"))
+        .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("NO_COLOR", "1")
         .arg("--config")
         .arg(config);
@@ -219,4 +220,190 @@ fn dry_run_starts_no_agent() {
         std::fs::read_dir(&out_dir).map(|d| d.count()).unwrap_or(0),
         0
     );
+}
+
+#[test]
+fn reserve_percent_stops_agent_with_usage_reading_and_ignores_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let notes = root.join("notes");
+    let sessions = root.join("codex-sessions");
+    let out_dir = root.join("nights");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(root.join("norepos")).unwrap();
+    std::fs::write(
+        notes.join("ideas.md"),
+        "# Ideas\n- [ ] Build a tiny hello file generator for reserve testing\n",
+    )
+    .unwrap();
+    let future = chrono::Local::now().timestamp() + 3600;
+    std::fs::write(
+        sessions.join("rollout.jsonl"),
+        format!(
+            "{{\"rate_limits\":{{\"primary\":{{\"used_percent\":85.0,\"resets_at\":{future}}}}}}}\n"
+        ),
+    )
+    .unwrap();
+    let marker = root.join("codex-ran");
+    let codex_script = root.join("fake-codex.sh");
+    std::fs::write(
+        &codex_script,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"[sources]
+only = ["markdown"]
+markdown = ["{notes}"]
+repos = ["{norepos}"]
+[agents.codex]
+command = ["sh", "{script}", "{{prompt}}"]
+sessions = ["{sessions}"]
+reserve_percent = 20
+"#,
+            notes = notes.display(),
+            norepos = root.join("norepos").display(),
+            script = codex_script.display(),
+            sessions = sessions.display(),
+        ),
+    )
+    .unwrap();
+    let out = sleepytoken(root, &config)
+        .args([
+            "run",
+            "tiny reserve test",
+            "--for",
+            "1m",
+            "--agents",
+            "codex",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "codex should not have run when at 15% left with reserve_percent = 20"
+    );
+    let night = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let events = std::fs::read_to_string(night.join("events.jsonl")).unwrap();
+    assert!(events.contains("reserve 20%"), "{events}");
+}
+
+#[test]
+fn finished_ideas_are_remembered_until_task_folder_is_discarded() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    // Pin a task whose text matches one of the notes ideas, run with steady so it completes fast.
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "a menu bar moon that shows tokens left",
+            "--for",
+            "2m",
+            "--agents",
+            "steady",
+            "--max-tasks",
+            "1",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // History is stored in SLEEPYTOKEN_HOME/history.json and drops the finished idea from ranking.
+    let history_path = root.join("state/history.json");
+    assert!(history_path.is_file());
+    let ideas_after = sleepytoken(&root, &config)
+        .args(["ideas", "--json"])
+        .output()
+        .unwrap();
+    assert!(ideas_after.status.success());
+    let after_json: serde_json::Value = serde_json::from_slice(&ideas_after.stdout).unwrap();
+    let after_texts: Vec<&str> = after_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        !after_texts.iter().any(|t| t.contains("menu bar moon")),
+        "finished idea should be filtered out: {after_texts:?}"
+    );
+
+    // Discarding the finished task folder allows the idea to return.
+    let history: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+    let task_dir = PathBuf::from(history[0]["dir"].as_str().unwrap());
+    std::fs::remove_dir_all(&task_dir).unwrap();
+
+    let ideas_restored = sleepytoken(&root, &config)
+        .args(["ideas", "--json"])
+        .output()
+        .unwrap();
+    assert!(ideas_restored.status.success());
+    let restored_json: serde_json::Value = serde_json::from_slice(&ideas_restored.stdout).unwrap();
+    let restored_texts: Vec<&str> = restored_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        restored_texts.iter().any(|t| t.contains("menu bar moon")),
+        "discarded idea should be pickable again: {restored_texts:?}"
+    );
+}
+
+#[test]
+fn dry_run_with_at_reports_schedule_without_waiting() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    let later = (chrono::Local::now() + chrono::Duration::hours(2))
+        .format("%H:%M")
+        .to_string();
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "--dry-run",
+            "--at",
+            &later,
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("would wait until"), "{stdout}");
+    assert!(stdout.contains("dry run"), "{stdout}");
 }

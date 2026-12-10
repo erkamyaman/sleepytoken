@@ -68,10 +68,28 @@ fn codex(agent: &Agent) -> Usage {
     Usage::default()
 }
 
-pub fn codex_file(path: &Path) -> Option<Usage> {
+fn codex_rate_limits_value(path: &Path) -> Option<Value> {
+    let is_zst = path.extension().is_some_and(|e| e == "zst");
+    if !is_zst {
+        let tail = util::read_tail(path, 256 * 1024);
+        if let Some(value) = tail
+            .lines()
+            .rev()
+            .filter(|l| l.contains("\"rate_limits\""))
+            .find_map(|l| serde_json::from_str::<Value>(l).ok())
+        {
+            return Some(value);
+        }
+    }
     let text = util::read_text(path, 200 * 1024 * 1024)?;
-    let line = text.lines().rev().find(|l| l.contains("\"rate_limits\""))?;
-    let value: Value = serde_json::from_str(line).ok()?;
+    text.lines()
+        .rev()
+        .filter(|l| l.contains("\"rate_limits\""))
+        .find_map(|l| serde_json::from_str::<Value>(l).ok())
+}
+
+pub fn codex_file(path: &Path) -> Option<Usage> {
+    let value = codex_rate_limits_value(path)?;
     let limits = find_key(&value, "rate_limits")?;
     let window = |key: &str| -> Option<(f64, Option<DateTime<Local>>)> {
         let w = limits.get(key)?;
@@ -127,33 +145,58 @@ fn claude(agent: &Agent) -> Usage {
     let now = Local::now();
     let mut usage = Usage::default();
     for file in newest_files(agent, 6, 7) {
-        let tail = util::read_tail(&file, 256 * 1024);
-        for line in tail.lines().rev().take(400) {
-            if !line.contains("\"isApiErrorMessage\":true") && !line.contains("\"error\"") {
-                continue;
-            }
-            let text = message_text(line);
-            if text.len() > 400
-                || !matcher.hit(&text, limits::ExitStatus::Failed, text.len() as u64)
-            {
-                continue;
-            }
-            if let Some(reset) = limits::parse_reset(&text, now)
-                && reset > now
-            {
-                usage.blocked_until = Some(reset.max(usage.blocked_until.unwrap_or(reset)));
-                usage.note = Some(util::cut(&text, 80));
-            }
-            break;
+        if let Some((reset, note)) = claude_file(&file, &matcher, now) {
+            usage.blocked_until = Some(reset.max(usage.blocked_until.unwrap_or(reset)));
+            usage.note = Some(note);
         }
     }
     usage
 }
 
-fn message_text(line: &str) -> String {
-    let Ok(value) = serde_json::from_str::<Value>(line) else {
-        return String::new();
-    };
+fn claude_file(
+    path: &Path,
+    matcher: &limits::Matcher,
+    now: DateTime<Local>,
+) -> Option<(DateTime<Local>, String)> {
+    let tail = util::read_tail(path, 256 * 1024);
+    let fallback_time = util::mtime(path).unwrap_or(now);
+    for line in tail.lines().rev().take(400) {
+        let Ok(value) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let is_error = value
+            .get("isApiErrorMessage")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || value.get("error").is_some_and(|v| !v.is_null());
+        if !is_error {
+            // A non-error assistant reply after an earlier limit error means the limit cleared.
+            if value.get("type").and_then(Value::as_str) == Some("assistant") {
+                break;
+            }
+            continue;
+        }
+        let text = message_text(&value);
+        if text.len() > 400 || !matcher.hit(&text, limits::ExitStatus::Failed, text.len() as u64) {
+            continue;
+        }
+        let event_time = value
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Local))
+            .unwrap_or(fallback_time);
+        if let Some(reset) = limits::parse_reset(&text, event_time)
+            && reset > now
+        {
+            return Some((reset, util::cut(&text, 80)));
+        }
+        break;
+    }
+    None
+}
+
+fn message_text(value: &Value) -> String {
     let content = value.pointer("/message/content");
     match content {
         Some(Value::String(s)) => s.clone(),
@@ -533,6 +576,71 @@ mod tests {
     }
 
     #[test]
+    fn codex_reads_rate_limits_from_tail_without_loading_whole_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("large-rollout.jsonl");
+        let future = Local::now().timestamp() + 1800;
+        let mut body = String::new();
+        for i in 0..4000 {
+            body.push_str(&format!(
+                "{{\"type\":\"noise\",\"i\":{i},\"pad\":\"{}\"}}\n",
+                "a".repeat(80)
+            ));
+        }
+        body.push_str(&format!(
+            "{{\"rate_limits\":{{\"primary\":{{\"used_percent\":25.0,\"resets_at\":{future}}}}}}}\n"
+        ));
+        std::fs::write(&file, body).unwrap();
+        let usage = codex_file(&file).unwrap();
+        assert_eq!(usage.left_percent, Some(75.0));
+        assert_eq!(usage.resets_at.unwrap().timestamp(), future);
+    }
+
+    #[test]
+    fn claude_ignores_stale_clock_limit_from_yesterday() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.jsonl");
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 10, 0, 0).unwrap();
+        let yesterday = Local
+            .with_ymd_and_hms(2026, 12, 8, 14, 0, 0)
+            .unwrap()
+            .to_rfc3339();
+        std::fs::write(
+            &file,
+            format!(
+                "{{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"timestamp\":\"{yesterday}\",\"message\":{{\"content\":\"You've hit your limit · resets 5pm\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        let matcher = limits::Matcher::new(&[]);
+        assert!(claude_file(&file, &matcher, now).is_none());
+    }
+
+    #[test]
+    fn claude_blocks_when_recent_limit_is_still_in_future() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.jsonl");
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 14, 30, 0).unwrap();
+        let earlier = Local
+            .with_ymd_and_hms(2026, 12, 9, 14, 0, 0)
+            .unwrap()
+            .to_rfc3339();
+        std::fs::write(
+            &file,
+            format!(
+                "{{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"timestamp\":\"{earlier}\",\"message\":{{\"content\":\"You've hit your limit · resets 5pm\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        let matcher = limits::Matcher::new(&[]);
+        let (reset, _) = claude_file(&file, &matcher, now).unwrap();
+        assert_eq!(
+            reset,
+            Local.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap()
+        );
+    }
+
+    #[test]
     fn agy_ignores_expired_zero_group_when_picking_most_constrained() {
         let now = Local::now();
         let past = (now - chrono::Duration::minutes(10)).to_rfc3339();
@@ -578,5 +686,29 @@ mod tests {
         assert_eq!(u(None, Some(0.8)).min_left_percent(), Some(0.8));
         assert_eq!(u(Some(5.0), None).min_left_percent(), Some(5.0));
         assert_eq!(u(None, None).min_left_percent(), None);
+    }
+
+    #[test]
+    fn claude_ignores_limit_after_subsequent_assistant_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("session.jsonl");
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 14, 30, 0).unwrap();
+        let earlier = Local
+            .with_ymd_and_hms(2026, 12, 9, 14, 0, 0)
+            .unwrap()
+            .to_rfc3339();
+        let later = Local
+            .with_ymd_and_hms(2026, 12, 9, 14, 20, 0)
+            .unwrap()
+            .to_rfc3339();
+        std::fs::write(
+            &file,
+            format!(
+                "{{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"timestamp\":\"{earlier}\",\"message\":{{\"content\":\"You've hit your limit · resets 5pm\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"{later}\",\"message\":{{\"content\":\"Back online and ready to help.\"}}}}\n"
+            ),
+        )
+        .unwrap();
+        let matcher = limits::Matcher::new(&[]);
+        assert!(claude_file(&file, &matcher, now).is_none());
     }
 }
