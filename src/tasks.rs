@@ -390,6 +390,18 @@ pub fn remember_tasks(tasks: &[Task]) {
     remember_tasks_at(&history_path(), tasks);
 }
 
+fn absolute_dir(dir: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(dir) {
+        return canon;
+    }
+    if dir.is_absolute() {
+        return dir.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(dir))
+        .unwrap_or_else(|_| dir.to_path_buf())
+}
+
 fn remember_tasks_at(path: &Path, tasks: &[Task]) {
     let finished: Vec<&Task> = tasks
         .iter()
@@ -398,26 +410,39 @@ fn remember_tasks_at(path: &Path, tasks: &[Task]) {
     if finished.is_empty() {
         return;
     }
+    if let Some(parent) = path.parent() {
+        drop(std::fs::create_dir_all(parent));
+    }
+    let lock_path = path.with_extension("lock");
+    let _lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()
+        .inspect(|f| {
+            let _ = f.lock();
+        });
     let mut entries = load_history_from(path);
     for t in finished {
-        entries.retain(|e| e.dir != t.dir);
+        let dir = absolute_dir(&t.dir);
+        entries.retain(|e| e.dir != dir && e.dir != t.dir);
         entries.push(Remembered {
             title: t.title.clone(),
             brief: t.brief.clone(),
-            dir: t.dir.clone(),
+            dir,
         });
     }
     if entries.len() > MAX_HISTORY {
         let drop_n = entries.len() - MAX_HISTORY;
         entries.drain(0..drop_n);
     }
-    if let Some(parent) = path.parent() {
-        drop(std::fs::create_dir_all(parent));
-    }
-    if let Ok(text) = serde_json::to_string_pretty(&entries)
-        && let Err(err) = std::fs::write(path, text)
-    {
-        crate::ui::fail(&format!("failed to write {}: {err}", path.display()));
+    if let Ok(text) = serde_json::to_string_pretty(&entries) {
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if let Err(err) = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, path)) {
+            drop(std::fs::remove_file(&tmp));
+            crate::ui::fail(&format!("failed to write {}: {err}", path.display()));
+        }
     }
 }
 
@@ -551,7 +576,11 @@ mod tests {
         let loaded = load_history_from(&history);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].title, "Build menu bar moon");
-        assert_eq!(loaded[0].dir, done_task.dir);
+        assert!(loaded[0].dir.is_absolute());
+        assert_eq!(
+            loaded[0].dir,
+            std::fs::canonicalize(&done_task.dir).unwrap()
+        );
 
         // Discarding the task folder allows the idea to be picked again.
         std::fs::remove_dir_all(&done_task.dir).unwrap();
