@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -10,7 +11,11 @@ use crate::util;
 
 fn parse_time(v: Option<&Value>) -> DateTime<Local> {
     v.and_then(Value::as_str)
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .and_then(|s| {
+            DateTime::parse_from_rfc3339(s)
+                .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S%.f%z"))
+                .ok()
+        })
         .map(|d| d.with_timezone(&Local))
         .unwrap_or_else(Local::now)
 }
@@ -107,7 +112,14 @@ fn tempfile_dir() -> Option<PathBuf> {
         std::process::id(),
         rand_suffix()
     ));
-    std::fs::create_dir_all(&dir).ok()?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&dir).ok()?;
     Some(dir)
 }
 
@@ -118,13 +130,16 @@ fn rand_suffix() -> u128 {
         .unwrap_or(0)
 }
 
-fn write_private(path: &PathBuf, text: &str) -> Option<()> {
-    std::fs::write(path, text).ok()?;
+fn write_private(path: &Path, text: &str) -> Option<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.create_new(true).write(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).ok()?;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
     }
+    let mut file = opts.open(path).ok()?;
+    file.write_all(text.as_bytes()).ok()?;
     Some(())
 }
 
@@ -250,7 +265,7 @@ pub fn jira() -> Option<Vec<Item>> {
                         .and_then(Value::as_str)
                         .unwrap_or_default()
                         .to_string(),
-                    when: Local::now(),
+                    when: parse_time(i.pointer("/fields/updated")),
                     repo: None,
                     weight: 2.0,
                     ended_with: None,
@@ -288,5 +303,30 @@ mod tests {
         assert_eq!(super::base64(b"a@b.c:tok"), "YUBiLmM6dG9r");
         assert_eq!(super::base64(b"ab"), "YWI=");
         assert_eq!(super::base64(b"a"), "YQ==");
+    }
+
+    #[test]
+    fn parse_time_accepts_rfc3339_and_jira_offset() {
+        let rfc = serde_json::json!("2026-12-08T14:22:10Z");
+        let jira = serde_json::json!("2026-12-08T14:22:10.000+0000");
+        assert_eq!(
+            super::parse_time(Some(&rfc)),
+            super::parse_time(Some(&jira))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_private_creates_owner_only_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("headers");
+        super::write_private(&file, "Authorization: Bearer secret").unwrap();
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "Authorization: Bearer secret"
+        );
     }
 }

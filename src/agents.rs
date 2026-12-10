@@ -24,6 +24,7 @@ pub struct Agent {
     pub limit_patterns: Vec<String>,
     pub sessions: Vec<SessionDir>,
     pub usage: UsageKind,
+    pub reserve_percent: Option<f64>,
     pub path: Option<PathBuf>,
 }
 
@@ -203,6 +204,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                 })
                 .collect(),
             usage: b.usage,
+            reserve_percent: None,
             path: None,
         })
         .collect();
@@ -216,6 +218,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                     limit_patterns: Vec::new(),
                     sessions: Vec::new(),
                     usage: UsageKind::None,
+                    reserve_percent: None,
                     path: None,
                 };
                 apply(&mut agent, over);
@@ -248,6 +251,9 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
                 contains: None,
             })
             .collect();
+    }
+    if let Some(reserve) = over.reserve_percent {
+        agent.reserve_percent = (reserve > 0.0).then_some(reserve);
     }
 }
 
@@ -282,6 +288,7 @@ mod tests {
 enabled = false
 [agents.codex]
 command = ["codex", "exec", "{prompt}"]
+reserve_percent = 20
 [agents.local]
 command = ["/bin/echo"]
 "#,
@@ -291,6 +298,7 @@ command = ["/bin/echo"]
         assert!(agents.iter().all(|a| a.name != "gemini"));
         let codex = agents.iter().find(|a| a.name == "codex").unwrap();
         assert_eq!(codex.command, ["codex", "exec", "{prompt}"]);
+        assert_eq!(codex.reserve_percent, Some(20.0));
         let local = agents.iter().find(|a| a.name == "local").unwrap();
         assert_eq!(local.argv("hi").last().unwrap(), "hi");
         assert!(agents.iter().any(|a| a.name == "grok"));

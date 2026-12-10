@@ -18,6 +18,7 @@ pub struct Config {
     pub run_minutes: Option<u64>,
     pub retry_minutes: Option<u64>,
     pub save_at_percent: Option<f64>,
+    pub notify_url: Option<String>,
     pub sources: Sources,
     pub agents: BTreeMap<String, AgentOverride>,
 }
@@ -28,6 +29,7 @@ pub struct Sources {
     pub only: Option<Vec<String>>,
     pub skip: Vec<String>,
     pub markdown: Vec<String>,
+    pub org: Vec<String>,
     pub repos: Vec<String>,
 }
 
@@ -38,6 +40,7 @@ pub struct AgentOverride {
     pub command: Option<Vec<String>>,
     pub limit_patterns: Option<Vec<String>>,
     pub sessions: Option<Vec<String>>,
+    pub reserve_percent: Option<f64>,
 }
 
 impl Config {
@@ -86,6 +89,7 @@ mod tests {
             r#"
 wake = "07:30"
 max_tasks = 4
+notify_url = "https://ntfy.sh/my-sleepytoken"
 [sources]
 only = ["markdown"]
 markdown = ["~/notes"]
@@ -94,13 +98,19 @@ enabled = false
 [agents.mine]
 command = ["my-agent", "--prompt", "{prompt}"]
 limit_patterns = ["out of juice"]
+reserve_percent = 20
 "#,
         )
         .unwrap();
         assert_eq!(cfg.wake.as_deref(), Some("07:30"));
+        assert_eq!(
+            cfg.notify_url.as_deref(),
+            Some("https://ntfy.sh/my-sleepytoken")
+        );
         assert!(cfg.source_on("markdown"));
         assert!(!cfg.source_on("claude"));
         assert_eq!(cfg.agents["claude"].enabled, Some(false));
         assert_eq!(cfg.agents["mine"].command.as_ref().unwrap()[0], "my-agent");
+        assert_eq!(cfg.agents["mine"].reserve_percent, Some(20.0));
     }
 }

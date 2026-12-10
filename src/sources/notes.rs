@@ -214,3 +214,151 @@ JSON.stringify(out);"#;
     }
     Some((items, rows.len()))
 }
+
+pub fn apple_reminders() -> Option<(Vec<Item>, usize)> {
+    if !cfg!(target_os = "macos") || util::which("osascript").is_none() {
+        return None;
+    }
+    let script = r#"const app = Application("Reminders");
+const out = [];
+for (const list of app.lists()) {
+  if (out.length >= 300) break;
+  const listName = list.name() || "Reminders";
+  let items = [];
+  try {
+    items = list.reminders.whose({ completed: false })();
+  } catch (_) {
+    continue;
+  }
+  for (const r of items) {
+    if (out.length >= 300) break;
+    let due = null;
+    try {
+      const d = r.dueDate();
+      if (d) due = d.toISOString();
+    } catch (_) {}
+    let mod = null;
+    try {
+      const m = r.modificationDate();
+      if (m) mod = m.toISOString();
+    } catch (_) {}
+    let body = "";
+    try {
+      body = r.body() || "";
+    } catch (_) {}
+    out.push({ l: listName, t: r.name() || "", b: body.slice(0, 2000), m: mod, d: due });
+  }
+}
+JSON.stringify(out);"#;
+    let out = util::run_capture(
+        Command::new("osascript").args(["-l", "JavaScript", "-e", script]),
+        Duration::from_secs(60),
+    )?;
+    if !out.ok {
+        return None;
+    }
+    parse_apple_reminders(out.stdout.trim(), Local::now())
+}
+
+fn parse_apple_reminders(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, usize)> {
+    let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
+    let week_ago = now - chrono::Duration::days(7);
+    let mut items = Vec::new();
+    for row in &rows {
+        if let Some(due) = row
+            .get("d")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Local))
+            && due >= week_ago
+            && due <= now
+        {
+            continue;
+        }
+        let list = row.get("l").and_then(Value::as_str).unwrap_or("Reminders");
+        let title = row
+            .get("t")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let body = row
+            .get("b")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .trim();
+        let combined = if body.is_empty() || body.eq_ignore_ascii_case(title) {
+            title.to_string()
+        } else if title.is_empty() {
+            body.to_string()
+        } else {
+            format!("{title} — {body}")
+        };
+        let text = util::cut(&combined, 500);
+        if text.trim().len() < 6 {
+            continue;
+        }
+        let when = row
+            .get("m")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Local))
+            .unwrap_or(now);
+        items.push(Item {
+            source: "Apple Reminders".into(),
+            location: format!("Apple Reminders: {list}"),
+            text,
+            when,
+            repo: None,
+            weight: 1.5,
+            ended_with: None,
+        });
+    }
+    Some((items, rows.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_apple_reminders_keeps_ideas_and_skips_past_week_chores() {
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        let three_days_ago = (now - chrono::Duration::days(3)).to_rfc3339();
+        let month_ago = (now - chrono::Duration::days(30)).to_rfc3339();
+        let next_week = (now + chrono::Duration::days(7)).to_rfc3339();
+        let json = serde_json::json!([
+            {
+                "l": "Someday",
+                "t": "Build a menu bar token monitor",
+                "b": "Show remaining Codex and Claude windows",
+                "m": month_ago,
+                "d": null
+            },
+            {
+                "l": "Errands",
+                "t": "Buy milk and eggs from the store",
+                "b": "",
+                "m": three_days_ago,
+                "d": three_days_ago
+            },
+            {
+                "l": "Projects",
+                "t": "Prototype local voice notes transcriber",
+                "b": "",
+                "m": now.to_rfc3339(),
+                "d": next_week
+            }
+        ])
+        .to_string();
+
+        let (items, total) = parse_apple_reminders(&json, now).unwrap();
+        assert_eq!(total, 3);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].source, "Apple Reminders");
+        assert_eq!(items[0].location, "Apple Reminders: Someday");
+        assert!(items[0].text.contains("Build a menu bar token monitor"));
+        assert!(items[0].text.contains("Show remaining Codex"));
+        assert_eq!(items[1].location, "Apple Reminders: Projects");
+        assert!(items.iter().all(|i| !i.text.contains("Buy milk")));
+    }
+}

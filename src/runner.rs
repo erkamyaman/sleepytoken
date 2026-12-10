@@ -19,12 +19,19 @@ pub fn stopped() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickAction {
+    Continue,
+    Stop,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Ok,
     Limit(Option<DateTime<Local>>),
+    Reserved,
     Failed(String),
-    Timeout,
+    Timeout(DateTime<Local>),
 }
 
 pub fn invoke(
@@ -34,7 +41,7 @@ pub fn invoke(
     cwd: &Path,
     log: &Path,
     deadline: DateTime<Local>,
-    tick: &mut dyn FnMut(),
+    tick: &mut dyn FnMut() -> TickAction,
 ) -> Outcome {
     let argv = agent.argv(prompt);
     let Some((bin, args)) = argv.split_first() else {
@@ -85,6 +92,8 @@ pub fn invoke(
         return Outcome::Failed(format!("could not start {bin}: it would not resume"));
     }
     let mut last_tick = std::time::Instant::now();
+    let mut reserved = false;
+    let mut timed_out_at = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -92,10 +101,18 @@ pub fn invoke(
                 std::thread::sleep(Duration::from_millis(500));
                 if last_tick.elapsed() >= Duration::from_secs(30) {
                     last_tick = std::time::Instant::now();
-                    tick();
+                    if tick() == TickAction::Stop {
+                        reserved = true;
+                        #[cfg(windows)]
+                        stop(&mut child, job.as_ref());
+                        #[cfg(not(windows))]
+                        stop(&mut child);
+                        break None;
+                    }
                 }
             }
             _ => {
+                timed_out_at = Some(Local::now());
                 #[cfg(windows)]
                 stop(&mut child, job.as_ref());
                 #[cfg(not(windows))]
@@ -108,7 +125,11 @@ pub fn invoke(
     let written = end_len.saturating_sub(start_len);
     let tail = util::read_tail(log, written.min(8192));
     let Some(status) = status else {
-        return Outcome::Timeout;
+        return if reserved {
+            Outcome::Reserved
+        } else {
+            Outcome::Timeout(timed_out_at.unwrap_or_else(Local::now))
+        };
     };
     let exit = if status.success() {
         limits::ExitStatus::Ok
