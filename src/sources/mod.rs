@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::ideas;
 
 pub mod notes;
+pub mod org;
 pub mod repos;
 pub mod sessions;
 pub mod trackers;
@@ -62,6 +63,12 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
             add("markdown notes", found, format!("{files} files"));
         }
     }
+    if cfg.source_on("org") {
+        let (found, files) = org::org(cfg);
+        if files > 0 {
+            add("org notes", found, format!("{files} files"));
+        }
+    }
     if cfg.source_on("bear")
         && let Some((found, n)) = notes::bear()
     {
@@ -71,6 +78,11 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
         && let Some((found, n)) = notes::apple_notes()
     {
         add("Apple Notes", found, format!("{n} notes"));
+    }
+    if cfg.source_on("apple-reminders")
+        && let Some((found, n)) = notes::apple_reminders()
+    {
+        add("Apple Reminders", found, format!("{n} reminders"));
     }
     if cfg.source_on("repos") && !repo_list.is_empty() {
         let found = repos::todos(&repo_list, cfg.days());
@@ -100,6 +112,13 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
     {
         add("Jira", found, "assigned to you".into());
     }
+    // A line already read by a notes source is not counted again as a TODO comment.
+    let noted: std::collections::HashSet<String> = items
+        .iter()
+        .filter(|i| i.source != "TODO comment")
+        .map(|i| i.location.clone())
+        .collect();
+    items.retain(|i| i.source != "TODO comment" || !noted.contains(&i.location));
     (items, reports)
 }
 

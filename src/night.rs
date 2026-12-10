@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -22,6 +22,7 @@ use crate::util;
 
 pub struct Options {
     pub prompt: Option<String>,
+    pub start_at: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub only_agents: Option<Vec<String>>,
     pub dry_run: bool,
@@ -79,14 +80,17 @@ fn night_dir(out: &Path, date: &str) -> PathBuf {
 }
 
 fn keep_awake() {
-    if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-        let _ = Command::new("caffeinate")
-            .args(["-i", "-w", &std::process::id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
+    static AWAKE: Once = Once::new();
+    AWAKE.call_once(|| {
+        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
+            let _ = Command::new("caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn sleep_until(when: DateTime<Local>) {
@@ -98,6 +102,33 @@ fn sleep_until(when: DateTime<Local>) {
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    let now = Local::now();
+    if opts.wake <= opts.start_at.unwrap_or(now) {
+        bail!("the wake time has already passed");
+    }
+    if let Some(start_at) = opts.start_at
+        && start_at > now
+    {
+        if opts.dry_run {
+            ui::step(&format!(
+                "dry run: would wait until {} before starting (until {})",
+                start_at.format("%a %H:%M"),
+                opts.wake.format("%a %H:%M")
+            ));
+        } else {
+            let _ = ctrlc::set_handler(runner::request_stop);
+            keep_awake();
+            ui::step(&format!(
+                "waiting until {} to start (keeping awake · Ctrl-C cancels)",
+                start_at.format("%a %H:%M")
+            ));
+            sleep_until(start_at);
+            if runner::stopped() {
+                ui::step("cancelled before start");
+                return Ok(());
+            }
+        }
+    }
     let start = Local::now();
     if opts.wake <= start {
         bail!("the wake time has already passed");
@@ -362,6 +393,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     tasks::remember_tasks(&shared.tasks);
     let summary = report::write(&night, &shared.tasks, &shared.agents, start, Local::now())?;
     log.emit("end", "", "", &summary);
+    report::notify(&summary, cfg.notify_url.as_deref());
     Ok(())
 }
 
@@ -671,6 +703,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let st = &mut s.agents[i];
         st.runs += 1;
         st.minutes += (Local::now() - started).num_minutes();
+        let ended_externally = match &outcome {
+            Outcome::Timeout(at) => *at >= opts.wake || runner::stopped(),
+            _ => false,
+        };
         let mut retire = false;
         match &outcome {
             Outcome::Limit(reset) => {
@@ -692,7 +728,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 );
             }
             Outcome::Ok => st.failures_in_row = 0,
-            Outcome::Failed(_) | Outcome::Timeout => {
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Failed(_) | Outcome::Timeout(_) => {
                 st.failures_in_row += 1;
                 retire = st.failures_in_row >= 3;
                 st.retired = retire;
@@ -730,8 +767,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 t.failures += 1;
                 log.emit("fail", me, &t.slug, msg);
             }
-            Outcome::Timeout if Local::now() >= opts.wake || runner::stopped() => {}
-            Outcome::Timeout => {
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Timeout(_) => {
                 t.failures += 1;
                 log.emit(
                     "fail",
@@ -753,11 +790,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let stop_reason = match &outcome {
             Outcome::Ok => None,
             Outcome::Limit(_) => Some("it hit its usage limit"),
-            Outcome::Timeout if Local::now() >= opts.wake => {
-                Some("the night ended at your wake time")
-            }
-            Outcome::Timeout if runner::stopped() => Some("you stopped the night"),
-            Outcome::Timeout => Some("its run took too long"),
+            Outcome::Timeout(at) if *at >= opts.wake => Some("the night ended at your wake time"),
+            Outcome::Timeout(_) if runner::stopped() => Some("you stopped the night"),
+            Outcome::Timeout(_) => Some("its run took too long"),
             Outcome::Failed(_) => Some("it exited with an error"),
         };
         if let Some(why) = stop_reason {

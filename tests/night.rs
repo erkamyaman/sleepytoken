@@ -68,6 +68,7 @@ command = ["sh", "{steady}", "{{prompt}}"]
 fn sleepytoken(root: &Path, config: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sleepytoken"));
     cmd.env("SLEEPYTOKEN_HOME", root.join("state"))
+        .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("NO_COLOR", "1")
         .arg("--config")
         .arg(config);
@@ -290,4 +291,36 @@ fn finished_ideas_are_remembered_until_task_folder_is_discarded() {
         restored_texts.iter().any(|t| t.contains("menu bar moon")),
         "discarded idea should be pickable again: {restored_texts:?}"
     );
+}
+
+#[test]
+fn dry_run_with_at_reports_schedule_without_waiting() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    let later = (chrono::Local::now() + chrono::Duration::hours(2))
+        .format("%H:%M")
+        .to_string();
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "--dry-run",
+            "--at",
+            &later,
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("would wait until"), "{stdout}");
+    assert!(stdout.contains("dry run"), "{stdout}");
 }

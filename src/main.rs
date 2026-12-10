@@ -50,6 +50,11 @@ enum Cmd {
         prompt: Option<String>,
         #[arg(
             long,
+            help = "Start time, HH:MM — wait (keeping the machine awake) before starting the night"
+        )]
+        at: Option<String>,
+        #[arg(
+            long,
             help = "Wake time, HH:MM (default 08:00 or `wake` in the config)"
         )]
         until: Option<String>,
@@ -134,6 +139,28 @@ fn wake_at(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
         .context("that wake time does not exist tomorrow")
 }
 
+fn resolve_schedule(
+    at: Option<&str>,
+    for_: Option<&str>,
+    until: Option<&str>,
+    now: DateTime<Local>,
+) -> Result<(Option<DateTime<Local>>, DateTime<Local>)> {
+    let start_at = at.map(|t| wake_at(t, now)).transpose()?;
+    let anchor = start_at.unwrap_or(now);
+    let wake = match (for_, until) {
+        (Some(d), _) => {
+            let d = util::parse_duration(d).context("--for takes a duration like 6h or 90m")?;
+            let d = chrono::Duration::from_std(d).context("--for duration is too large")?;
+            anchor
+                .checked_add_signed(d)
+                .context("--for duration is too large")?
+        }
+        (None, Some(t)) => wake_at(t, anchor)?,
+        (None, None) => wake_at("08:00", anchor)?,
+    };
+    Ok((start_at, wake))
+}
+
 fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = given {
         return Ok(p);
@@ -154,6 +181,7 @@ fn real_main(cli: Cli) -> Result<()> {
     match cli.command {
         Cmd::Run {
             prompt,
+            at,
             until,
             for_,
             agents,
@@ -162,19 +190,12 @@ fn real_main(cli: Cli) -> Result<()> {
             out,
         } => {
             let now = Local::now();
-            let wake = match (for_, until.or(cfg.wake.clone())) {
-                (Some(d), _) => {
-                    let d = util::parse_duration(&d)
-                        .context("--for takes a duration like 6h or 90m")?;
-                    let d = chrono::Duration::from_std(d).context("--for duration is too large")?;
-                    now.checked_add_signed(d)
-                        .context("--for duration is too large")?
-                }
-                (None, Some(t)) => wake_at(&t, now)?,
-                (None, None) => wake_at("08:00", now)?,
-            };
+            let until_eff = until.or_else(|| cfg.wake.clone());
+            let (start_at, wake) =
+                resolve_schedule(at.as_deref(), for_.as_deref(), until_eff.as_deref(), now)?;
             let opts = night::Options {
                 prompt,
+                start_at,
                 wake,
                 only_agents: agents,
                 dry_run,
@@ -322,5 +343,18 @@ mod wake_tests {
             assert_eq!(wake.date_naive(), now.date_naive().succ_opt().unwrap());
             assert_eq!(wake.time(), NaiveTime::from_hms_opt(7, 30, 0).unwrap());
         }
+    }
+
+    #[test]
+    fn start_at_anchors_for_and_until_times() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 22, 30, 0).unwrap();
+        let (start_at, wake) = resolve_schedule(Some("01:00"), Some("6h"), None, now).unwrap();
+        let expected_start = Local.with_ymd_and_hms(2026, 12, 9, 1, 0, 0).unwrap();
+        assert_eq!(start_at, Some(expected_start));
+        assert_eq!(wake, Local.with_ymd_and_hms(2026, 12, 9, 7, 0, 0).unwrap());
+
+        let (start_at2, wake2) = resolve_schedule(Some("01:00"), None, Some("08:00"), now).unwrap();
+        assert_eq!(start_at2, Some(expected_start));
+        assert_eq!(wake2, Local.with_ymd_and_hms(2026, 12, 9, 8, 0, 0).unwrap());
     }
 }
