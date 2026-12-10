@@ -220,3 +220,86 @@ fn dry_run_starts_no_agent() {
         0
     );
 }
+
+#[test]
+fn reserve_percent_stops_agent_with_usage_reading_and_ignores_others() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let notes = root.join("notes");
+    let sessions = root.join("codex-sessions");
+    let out_dir = root.join("nights");
+    std::fs::create_dir_all(&notes).unwrap();
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(root.join("norepos")).unwrap();
+    std::fs::write(
+        notes.join("ideas.md"),
+        "# Ideas\n- [ ] Build a tiny hello file generator for reserve testing\n",
+    )
+    .unwrap();
+    let future = chrono::Local::now().timestamp() + 3600;
+    std::fs::write(
+        sessions.join("rollout.jsonl"),
+        format!(
+            "{{\"rate_limits\":{{\"primary\":{{\"used_percent\":85.0,\"resets_at\":{future}}}}}}}\n"
+        ),
+    )
+    .unwrap();
+    let marker = root.join("codex-ran");
+    let codex_script = root.join("fake-codex.sh");
+    std::fs::write(
+        &codex_script,
+        format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+    )
+    .unwrap();
+    let config = root.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            r#"[sources]
+only = ["markdown"]
+markdown = ["{notes}"]
+repos = ["{norepos}"]
+[agents.codex]
+command = ["sh", "{script}", "{{prompt}}"]
+sessions = ["{sessions}"]
+reserve_percent = 20
+"#,
+            notes = notes.display(),
+            norepos = root.join("norepos").display(),
+            script = codex_script.display(),
+            sessions = sessions.display(),
+        ),
+    )
+    .unwrap();
+    let out = sleepytoken(root, &config)
+        .args([
+            "run",
+            "tiny reserve test",
+            "--for",
+            "1m",
+            "--agents",
+            "codex",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !marker.exists(),
+        "codex should not have run when at 15% left with reserve_percent = 20"
+    );
+    let night = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let events = std::fs::read_to_string(night.join("events.jsonl")).unwrap();
+    assert!(events.contains("reserve 20%"), "{events}");
+}

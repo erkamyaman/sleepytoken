@@ -13,7 +13,7 @@ use crate::ideas::{self, Candidate};
 use crate::limits::Matcher;
 use crate::prompts;
 use crate::report;
-use crate::runner::{self, Outcome};
+use crate::runner::{self, Outcome, TickAction};
 use crate::sources;
 use crate::tasks::{self, Phase, Status, Task};
 use crate::ui;
@@ -93,6 +93,12 @@ fn sleep_until(when: DateTime<Local>) {
     }
 }
 
+fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
+    let reserve = agent.reserve_percent.filter(|r| *r > 0.0)?;
+    let left = usage.left_percent?;
+    (left <= reserve).then_some((left, reserve))
+}
+
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
@@ -134,6 +140,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         .into_iter()
         .map(|agent| {
             let usage = usage::read(&agent);
+            let reserved = reserve_hit(&agent, &usage).is_some();
             AgentState {
                 blocked_until: usage.blocked_until.filter(|u| *u > start),
                 agent,
@@ -141,13 +148,23 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 runs: 0,
                 limits: 0,
                 failures_in_row: 0,
-                retired: false,
+                retired: reserved,
                 minutes: 0,
             }
         })
         .collect();
     for s in &states {
         log.emit("agent", &s.agent.name, "", &usage_line(&s.agent, &s.usage));
+        if let Some((left, reserve)) = reserve_hit(&s.agent, &s.usage) {
+            log.emit(
+                "idle",
+                &s.agent.name,
+                "",
+                &format!(
+                    "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                ),
+            );
+        }
     }
     keep_awake();
 
@@ -219,7 +236,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         let order = picker_order(&states, opts.picker.as_deref());
         let mut picked = false;
         for i in order {
-            if states[i].blocked_until.is_some() {
+            if states[i].blocked_until.is_some() || states[i].retired {
                 continue;
             }
             log.emit(
@@ -374,7 +391,9 @@ fn pick(
     let log = dir.join(format!("{:02}-{}.log", n + 1, agent.name));
     let deadline = (Local::now() + chrono::Duration::minutes(20)).min(wake);
     let matcher = Matcher::new(&agent.limit_patterns);
-    match runner::invoke(agent, &matcher, &prompt, &dir, &log, deadline, &mut || {}) {
+    match runner::invoke(agent, &matcher, &prompt, &dir, &log, deadline, &mut || {
+        TickAction::Continue
+    }) {
         Outcome::Ok => {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
             let picks = tasks::parse_picks(&text);
@@ -453,6 +472,21 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         };
         if retired {
             break;
+        }
+        if agent.reserve_percent.is_some() && agent.usage != crate::agents::UsageKind::None {
+            let current = usage::read(&agent);
+            if let Some((left, reserve)) = reserve_hit(&agent, &current) {
+                lock().agents[i].retired = true;
+                log.emit(
+                    "idle",
+                    me,
+                    "",
+                    &format!(
+                        "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                    ),
+                );
+                break;
+            }
         }
         if let Some(until) = blocked {
             if until > now {
@@ -605,11 +639,18 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let mut last_save = std::time::Instant::now();
         let mut last_check = std::time::Instant::now();
         let mut low_saved = false;
-        let mut tick = || {
+        let mut tick = || -> TickAction {
             let mut why = None;
-            if live_usage && !low_saved && last_check.elapsed() >= Duration::from_secs(60) {
+            let mut stop_for_reserve = false;
+            if live_usage && last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
-                if let Some(left) = usage::read(&agent).left_percent
+                let current = usage::read(&agent);
+                if let Some((left, reserve)) = reserve_hit(&agent, &current) {
+                    low_saved = true;
+                    stop_for_reserve = true;
+                    why = Some(format!("{left:.0}% left, reserve {reserve:.0}%"));
+                } else if !low_saved
+                    && let Some(left) = current.left_percent
                     && left <= opts.save_at
                 {
                     low_saved = true;
@@ -630,6 +671,11 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     &format!("{why} · {}", stat.as_deref().unwrap_or("nothing new")),
                 );
                 refresh_report(shared, night);
+            }
+            if stop_for_reserve {
+                TickAction::Stop
+            } else {
+                TickAction::Continue
             }
         };
         let outcome = runner::invoke(
@@ -661,6 +707,20 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 );
             }
             Outcome::Ok => st.failures_in_row = 0,
+            Outcome::Reserved => {
+                st.failures_in_row = 0;
+                st.retired = true;
+                log.emit(
+                    "idle",
+                    me,
+                    &task.slug,
+                    &format!(
+                        "reached its {:.0}% morning reserve · {} goes back in the queue",
+                        agent.reserve_percent.unwrap_or(0.0),
+                        task.slug
+                    ),
+                );
+            }
             Outcome::Failed(_) | Outcome::Timeout => {
                 st.failures_in_row += 1;
                 retire = st.failures_in_row >= 3;
@@ -709,7 +769,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     &format!("still running after {} min, stopped it", opts.run_minutes),
                 );
             }
-            Outcome::Limit(_) => {}
+            Outcome::Limit(_) | Outcome::Reserved => {}
         }
         if t.status != Status::Done && (t.failures >= 3 || t.runs >= 12) {
             t.status = Status::Failed;
@@ -722,6 +782,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let stop_reason = match &outcome {
             Outcome::Ok => None,
             Outcome::Limit(_) => Some("it hit its usage limit"),
+            Outcome::Reserved => Some("it reached its morning budget reserve"),
             Outcome::Timeout if Local::now() >= opts.wake => {
                 Some("the night ended at your wake time")
             }
@@ -791,5 +852,32 @@ mod tests {
         );
         let none = vec![task("x", Status::Done, None, 1)];
         assert_eq!(choose(&none, "claude", PeerAvailability::Available), None);
+    }
+
+    #[test]
+    fn reserve_hit_respects_threshold_and_ignores_missing_usage() {
+        let mut agent = Agent {
+            name: "codex".into(),
+            command: vec![],
+            limit_patterns: vec![],
+            sessions: vec![],
+            usage: crate::agents::UsageKind::Codex,
+            reserve_percent: Some(20.0),
+            path: None,
+        };
+        let high = Usage {
+            left_percent: Some(45.0),
+            ..Default::default()
+        };
+        let low = Usage {
+            left_percent: Some(20.0),
+            ..Default::default()
+        };
+        let unknown = Usage::default();
+        assert_eq!(reserve_hit(&agent, &high), None);
+        assert_eq!(reserve_hit(&agent, &low), Some((20.0, 20.0)));
+        assert_eq!(reserve_hit(&agent, &unknown), None);
+        agent.reserve_percent = None;
+        assert_eq!(reserve_hit(&agent, &low), None);
     }
 }
