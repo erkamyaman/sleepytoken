@@ -7,6 +7,7 @@ use crate::config::Config;
 use crate::ideas;
 
 pub mod notes;
+pub mod org;
 pub mod repos;
 pub mod sessions;
 pub mod trackers;
@@ -60,6 +61,12 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
         let (found, files) = notes::markdown(cfg, &repo_list);
         if files > 0 {
             add("markdown notes", found, format!("{files} files"));
+        }
+    }
+    if cfg.source_on("org") {
+        let (found, files) = org::org(cfg);
+        if files > 0 {
+            add("org notes", found, format!("{files} files"));
         }
     }
     if cfg.source_on("bear")

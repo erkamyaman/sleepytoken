@@ -28,6 +28,7 @@ pub struct Sources {
     pub only: Option<Vec<String>>,
     pub skip: Vec<String>,
     pub markdown: Vec<String>,
+    pub org: Vec<String>,
     pub repos: Vec<String>,
 }
 
