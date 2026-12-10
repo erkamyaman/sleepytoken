@@ -72,6 +72,11 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
     {
         add("Apple Notes", found, format!("{n} notes"));
     }
+    if cfg.source_on("apple-reminders")
+        && let Some((found, n)) = notes::apple_reminders()
+    {
+        add("Apple Reminders", found, format!("{n} reminders"));
+    }
     if cfg.source_on("repos") && !repo_list.is_empty() {
         let found = repos::todos(&repo_list, cfg.days());
         add("TODO comments", found, format!("{} repos", repo_list.len()));
