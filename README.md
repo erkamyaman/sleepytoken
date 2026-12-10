@@ -104,8 +104,10 @@ sleepytoken replay    # the whole night in 20 seconds
 ```
 
 Prebuilt binaries for macOS, Linux and Windows are on each
-[GitHub release](https://github.com/erkamyaman/sleepytoken/releases). On macOS it keeps the machine
-awake for the night (`caffeinate`); leave the laptop plugged in with the lid open.
+[GitHub release](https://github.com/erkamyaman/sleepytoken/releases). It keeps the machine
+awake for the night: `caffeinate` on macOS, `systemd-inhibit` on Linux (skipped when it is not installed) and
+`SetThreadExecutionState` on Windows. It lets go when the night ends or on Ctrl-C. Leave the laptop plugged in with the lid
+open.
 
 ### Works with
 

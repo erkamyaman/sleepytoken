@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Linux and Windows stay awake for the night, as macOS already did: `systemd-inhibit` on Linux (skipped quietly when it is missing) and `SetThreadExecutionState` on Windows. The hold ends with the night or on Ctrl-C.
 - Windows: when a run's time is up or you press Ctrl-C, the agent and every tool it started are stopped, not just the agent. They are held in a Job Object, as process groups do on macOS and Linux.
 - Homebrew: `Formula/sleepytoken.rb` installs the macOS and Linux release binaries, and every release now ships a matching `sleepytoken.rb` made by `scripts/homebrew-formula.mjs` (#24, #36 by @qinghuanandejiangshi).
 
