@@ -27,47 +27,51 @@ pub struct Candidate {
     pub when: DateTime<Local>,
 }
 
-fn strong() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
+fn strong() -> Option<&'static Regex> {
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
             r"(?i)\b(ideas?|someday|backlog|wishlist|follow[- ]?ups?|todo|next steps?|not done|later|would be (?:cool|nice|great)|we should (?:build|make|add|try|write)|i want to (?:build|make|write|try|learn)|let'?s (?:build|make)|new (?:product|tool|app|project)|side project|could build|fikir|ileride|sonra bak)\b",
         )
-        .expect("marker regex")
+        .ok()
     })
+    .as_ref()
 }
 
-fn medium() -> &'static Regex {
-    static R: OnceLock<Regex> = OnceLock::new();
+fn medium() -> Option<&'static Regex> {
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(r"(?i)\b(should|maybe|eventually|explore|research|look into|try out|prototype|experiment)\b")
-            .expect("marker regex")
+            .ok()
     })
+    .as_ref()
 }
 
 pub fn starts_like_idea(line: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
             r"(?i)^(?:[-*]\s+)?(?:\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–]",
         )
-        .expect("prefix regex")
+        .ok()
     })
-    .is_match(line)
+    .as_ref()
+    .is_some_and(|re| re.is_match(line))
 }
 
 pub fn idea_heading(heading: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
+    static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(r"(?i)\b(ideas?|todo|to do|next steps?|later|someday|backlog|wishlist|follow[- ]?ups?|not done|open questions?|roadmap|plans?)\b")
-            .expect("heading regex")
+            .ok()
     })
-    .is_match(heading)
+    .as_ref()
+    .is_some_and(|re| re.is_match(heading))
 }
 
 pub fn marker_weight(text: &str) -> f64 {
-    let s = strong().find_iter(text).count() as f64;
-    let m = medium().find_iter(text).count() as f64;
+    let s = strong().map_or(0, |r| r.find_iter(text).count()) as f64;
+    let m = medium().map_or(0, |r| r.find_iter(text).count()) as f64;
     (s * 2.0 + m * 0.75).min(4.0)
 }
 
@@ -86,7 +90,7 @@ pub fn redact(text: &str) -> String {
             r"[\w.+-]+@[\w-]+\.[\w.-]+",
         ]
         .iter()
-        .map(|p| Regex::new(p).expect("redaction regex"))
+        .filter_map(|p| Regex::new(p).ok())
         .collect()
     });
     let mut out = text.to_string();
@@ -211,6 +215,24 @@ mod tests {
         assert!(!t.contains("sk-abc"));
         assert!(!t.contains("example.com"));
         assert!(!t.contains("xyz123"));
+    }
+
+    #[test]
+    fn every_redaction_pattern_hides_its_secret() {
+        for secret in [
+            "sk-abcdefghijklmnopqrstuv",
+            "ghp_abcdefghijklmnopqrstuvwxyz",
+            "xoxb-1234567890abc",
+            "AKIAABCDEFGHIJKLMNOP",
+            "AIzaabcdefghijklmnopqrstuvwxyz0123456",
+            "Bearer abcdefghijklmnopqrstuv",
+            "password: hunter2hunter2",
+            "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVphYmNkZWZnaGlq",
+            "a.b@example.com",
+        ] {
+            let out = redact(&format!("x {secret} y"));
+            assert!(!out.contains(secret), "{secret} survived: {out}");
+        }
     }
 
     #[test]

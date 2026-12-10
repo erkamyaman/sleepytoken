@@ -290,7 +290,7 @@ fn real_main(cli: Cli) -> Result<()> {
                     std::thread::sleep(Duration::from_millis(ms as u64));
                 }
                 events::show(e);
-                let _ = std::io::stdout().flush();
+                drop(std::io::stdout().flush());
             }
             Ok(())
         }

@@ -57,43 +57,16 @@ struct Shared {
 fn refresh_report(shared: &Mutex<Shared>, night: &Path) {
     let s = shared.lock().unwrap_or_else(|e| e.into_inner());
     save(night, &s.tasks);
-    let _ = report::write(night, &s.tasks, &s.agents, s.start, Local::now());
+    if let Err(err) = report::write(night, &s.tasks, &s.agents, s.start, Local::now()) {
+        ui::fail(&format!("failed to write report: {err}"));
+    }
 }
 
 const PREFERENCE: &[&str] = &[
     "claude", "codex", "agy", "gemini", "cursor", "copilot", "grok",
 ];
 
-pub fn usage_line(agent: &Agent, usage: &Usage) -> String {
-    let now = Local::now();
-    if let Some(until) = usage.blocked_until.filter(|u| *u > now) {
-        return format!(
-            "{} {}",
-            ui::bar(Some(0.0), 12),
-            ui::moon(&format!("at its limit until {}", until.format("%H:%M")))
-        );
-    }
-    match usage.left_percent {
-        Some(left) => {
-            let mut s = format!("{} {:>3.0}% left", ui::bar(Some(left), 12), left);
-            if let Some(r) = usage.resets_at {
-                s.push_str(&ui::dim(&format!(" · resets {}", r.format("%H:%M"))));
-            }
-            if let Some(w) = usage.weekly_left_percent {
-                s.push_str(&ui::dim(&format!(" · week {w:.0}% left")));
-            }
-            s
-        }
-        None => format!(
-            "{} {}",
-            ui::dim("············"),
-            ui::dim(&format!(
-                "no usage report · runs until {} says stop",
-                agent.name
-            ))
-        ),
-    }
-}
+pub use crate::usage::usage_line;
 
 fn night_dir(out: &Path, date: &str) -> PathBuf {
     let mut dir = out.join(date);
@@ -122,24 +95,7 @@ fn sleep_until(when: DateTime<Local>) {
     }
 }
 
-pub fn queue_path() -> PathBuf {
-    util::state_dir().join("queue.md")
-}
-
-pub fn take_queue() -> Vec<String> {
-    let path = queue_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let items: Vec<String> = text
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("- ").map(str::trim))
-        .filter(|l| !l.is_empty())
-        .map(str::to_string)
-        .collect();
-    if !items.is_empty() {
-        let _ = std::fs::write(&path, "");
-    }
-    items
-}
+pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let start = Local::now();
@@ -253,7 +209,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 ui::dim(&format!("· {} ×{}", c.sources.join(", "), c.mentions))
             );
         }
-        let _ = std::fs::remove_dir_all(&night);
+        drop(std::fs::remove_dir_all(&night));
         return Ok(());
     }
 
@@ -445,14 +401,23 @@ fn pick(
 }
 
 fn save(night: &Path, tasks: &[Task]) {
-    if let Ok(text) = serde_json::to_string_pretty(tasks) {
-        let _ = std::fs::write(night.join("tasks.json"), text);
+    if let Ok(text) = serde_json::to_string_pretty(tasks)
+        && let Err(err) = std::fs::write(night.join("tasks.json"), text)
+    {
+        ui::fail(&format!("failed to write tasks.json: {err}"));
     }
 }
 
-fn choose(tasks: &[Task], me: &str, others_ready: bool) -> Option<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PeerAvailability {
+    Available,
+    None,
+}
+
+fn choose(tasks: &[Task], me: &str, peers: PeerAvailability) -> Option<usize> {
     let open = |t: &&Task| {
-        t.status == Status::Pending && !(others_ready && t.limited_by.iter().any(|a| a == me))
+        t.status == Status::Pending
+            && !(peers == PeerAvailability::Available && t.limited_by.iter().any(|a| a == me))
     };
     let mine = tasks
         .iter()
@@ -478,7 +443,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let m = Matcher::new(&a.limit_patterns);
         (a, m)
     };
-    let me = agent.name.clone();
+    let me = agent.name.as_str();
     loop {
         let now = Local::now();
         if now >= opts.wake || runner::stopped() {
@@ -496,7 +461,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 if until >= opts.wake {
                     log.emit(
                         "idle",
-                        &me,
+                        me,
                         "",
                         &format!(
                             "resets at {}, after your wake time, so it is done for tonight",
@@ -509,7 +474,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 continue;
             }
             lock().agents[i].blocked_until = None;
-            log.emit("back", &me, "", "window reset, back to work");
+            log.emit("back", me, "", "window reset, back to work");
         }
 
         let picked = {
@@ -520,7 +485,12 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 .iter()
                 .enumerate()
                 .any(|(j, a)| j != i && !a.retired && a.blocked_until.is_none_or(|u| u <= now));
-            match choose(&s.tasks, &me, others_ready) {
+            let peers = if others_ready {
+                PeerAvailability::Available
+            } else {
+                PeerAvailability::None
+            };
+            match choose(&s.tasks, me, peers) {
                 Some(idx) => {
                     s.tasks[idx].status = Status::Running;
                     Some((idx, s.tasks[idx].clone()))
@@ -544,7 +514,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 let want = (opts.max_tasks - taken.len()).min(2);
                 log.emit(
                     "note",
-                    &me,
+                    me,
                     "",
                     &format!("{me} is choosing more work from your ideas"),
                 );
@@ -586,7 +556,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                         s.agents[i].blocked_until = Some(until);
                         log.emit(
                             "limit",
-                            &me,
+                            me,
                             "",
                             &format!("back at {}", until.format("%H:%M")),
                         );
@@ -603,21 +573,28 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 sleep_until((Local::now() + chrono::Duration::seconds(5)).min(opts.wake));
                 continue;
             }
-            log.emit("idle", &me, "", "nothing left to work on");
+            log.emit("idle", me, "", "nothing left to work on");
             break;
         };
 
         if let Some(prev) = task.last_agent.as_deref()
             && prev != me
         {
-            log.emit("handoff", &me, &task.slug, "");
+            log.emit("handoff", me, &task.slug, "");
         }
         let grilling = matches!(task.phase(), Phase::Grill);
         let (prompt, label) = match task.phase() {
             Phase::Grill => (prompts::grill(&task.kind), "grilling"),
-            Phase::Build { continuing } => (prompts::build(&task.kind, continuing), "building"),
+            Phase::Build { continuing } => {
+                let mode = if continuing {
+                    prompts::BuildMode::Continuing
+                } else {
+                    prompts::BuildMode::Fresh
+                };
+                (prompts::build(&task.kind, mode), "building")
+            }
         };
-        log.emit("phase", &me, &task.slug, label);
+        log.emit("phase", me, &task.slug, label);
         let run_no = task.runs + 1;
         let log_path = task
             .dir
@@ -637,7 +614,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             let mut why = None;
             if live_usage && !low_saved && last_check.elapsed() >= Duration::from_secs(60) {
                 last_check = std::time::Instant::now();
-                if let Some(left) = usage::read(&agent).left_percent
+                if let Some(left) = usage::read(&agent).min_left_percent()
                     && left <= opts.save_at
                 {
                     low_saved = true;
@@ -653,7 +630,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 let stat = tasks::checkpoint(&task.dir, &msg);
                 log.emit(
                     "saved",
-                    &me,
+                    me,
                     &task.slug,
                     &format!("{why} · {}", stat.as_deref().unwrap_or("nothing new")),
                 );
@@ -679,7 +656,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 st.blocked_until = Some(until);
                 log.emit(
                     "limit",
-                    &me,
+                    me,
                     &task.slug,
                     &format!(
                         "back at {} · {} goes back in the queue",
@@ -697,14 +674,14 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         }
         let t = &mut s.tasks[idx];
         t.runs += 1;
-        t.last_agent = Some(me.clone());
-        if !t.agents.contains(&me) {
-            t.agents.push(me.clone());
+        t.last_agent = Some(me.to_owned());
+        if !t.agents.iter().any(|a| a == me) {
+            t.agents.push(me.to_owned());
         }
         t.status = Status::Pending;
         if matches!(outcome, Outcome::Limit(_)) {
-            if !t.limited_by.contains(&me) {
-                t.limited_by.push(me.clone());
+            if !t.limited_by.iter().any(|a| a == me) {
+                t.limited_by.push(me.to_owned());
             }
         } else {
             t.limited_by.clear();
@@ -712,27 +689,27 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         match &outcome {
             Outcome::Ok if grilling => {
                 if t.dir.join("SPEC.md").is_file() {
-                    log.emit("made", &me, &t.slug, "SPEC.md");
+                    log.emit("made", me, &t.slug, "SPEC.md");
                 } else {
                     t.failures += 1;
-                    log.emit("fail", &me, &t.slug, "finished without writing SPEC.md");
+                    log.emit("fail", me, &t.slug, "finished without writing SPEC.md");
                 }
             }
             Outcome::Ok if t.finished() => {
                 t.status = Status::Done;
-                log.emit("done", &me, &t.slug, "");
+                log.emit("done", me, &t.slug, "");
             }
-            Outcome::Ok => log.emit("made", &me, &t.slug, "progress saved"),
+            Outcome::Ok => log.emit("made", me, &t.slug, "progress saved"),
             Outcome::Failed(msg) => {
                 t.failures += 1;
-                log.emit("fail", &me, &t.slug, msg);
+                log.emit("fail", me, &t.slug, msg);
             }
             Outcome::Timeout if Local::now() >= opts.wake || runner::stopped() => {}
             Outcome::Timeout => {
                 t.failures += 1;
                 log.emit(
                     "fail",
-                    &me,
+                    me,
                     &t.slug,
                     &format!("still running after {} min, stopped it", opts.run_minutes),
                 );
@@ -744,7 +721,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             t.note.push_str("\n(gave up after repeated failures)");
         }
         if retire {
-            log.emit("retire", &me, "", "stopped after 3 failures in a row");
+            log.emit("retire", me, "", "stopped after 3 failures in a row");
         }
         drop(s);
         let stop_reason = match &outcome {
@@ -764,7 +741,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 .rev()
                 .find(|l| !l.trim().is_empty())
                 .unwrap_or("");
-            tasks::note_stop(&task.dir, &me, why, &util::cut(last, 160));
+            tasks::note_stop(&task.dir, me, why, &util::cut(last, 160));
         }
         let msg = format!(
             "sleepytoken: {me} run {run_no} ({label}){}",
@@ -773,7 +750,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 .unwrap_or_default()
         );
         if let Some(stat) = tasks::checkpoint(&task.dir, &msg) {
-            log.emit("saved", &me, &task.slug, &stat);
+            log.emit("saved", me, &task.slug, &stat);
         }
         refresh_report(shared, night);
     }
@@ -798,14 +775,26 @@ mod tests {
             task("b", Status::Pending, Some("codex"), 2),
             task("c", Status::Running, Some("claude"), 1),
         ];
-        assert_eq!(choose(&list, "codex", true), Some(1));
-        assert_eq!(choose(&list, "claude", true), Some(0));
+        assert_eq!(choose(&list, "codex", PeerAvailability::Available), Some(1));
+        assert_eq!(
+            choose(&list, "claude", PeerAvailability::Available),
+            Some(0)
+        );
         let mut limited = list.clone();
         limited[1].limited_by = vec!["codex".into()];
-        assert_eq!(choose(&limited, "codex", true), Some(0));
-        assert_eq!(choose(&limited[1..], "codex", true), None);
-        assert_eq!(choose(&limited[1..], "codex", false), Some(0));
+        assert_eq!(
+            choose(&limited, "codex", PeerAvailability::Available),
+            Some(0)
+        );
+        assert_eq!(
+            choose(&limited[1..], "codex", PeerAvailability::Available),
+            None
+        );
+        assert_eq!(
+            choose(&limited[1..], "codex", PeerAvailability::None),
+            Some(0)
+        );
         let none = vec![task("x", Status::Done, None, 1)];
-        assert_eq!(choose(&none, "claude", true), None);
+        assert_eq!(choose(&none, "claude", PeerAvailability::Available), None);
     }
 }

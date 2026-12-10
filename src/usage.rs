@@ -19,6 +19,15 @@ pub struct Usage {
     pub note: Option<String>,
 }
 
+impl Usage {
+    pub fn min_left_percent(&self) -> Option<f64> {
+        match (self.left_percent, self.weekly_left_percent) {
+            (Some(p), Some(w)) => Some(p.min(w)),
+            (p, w) => p.or(w),
+        }
+    }
+}
+
 pub fn read(agent: &Agent) -> Usage {
     match agent.usage {
         UsageKind::Codex => codex(agent),
@@ -124,7 +133,9 @@ fn claude(agent: &Agent) -> Usage {
                 continue;
             }
             let text = message_text(line);
-            if text.len() > 400 || !matcher.hit(&text, false, text.len() as u64) {
+            if text.len() > 400
+                || !matcher.hit(&text, limits::ExitStatus::Failed, text.len() as u64)
+            {
                 continue;
             }
             if let Some(reset) = limits::parse_reset(&text, now)
@@ -314,6 +325,37 @@ pub fn agy_json(text: &str, model: Option<&str>, now: DateTime<Local>) -> Option
         _ => "from agy usage".into(),
     });
     (usage.left_percent.is_some() || usage.weekly_left_percent.is_some()).then_some(usage)
+}
+
+pub fn usage_line(agent: &crate::agents::Agent, usage: &Usage) -> String {
+    let now = Local::now();
+    if let Some(until) = usage.blocked_until.filter(|u| *u > now) {
+        return format!(
+            "{} {}",
+            crate::ui::bar(Some(0.0), 12),
+            crate::ui::moon(&format!("at its limit until {}", until.format("%H:%M")))
+        );
+    }
+    match usage.left_percent {
+        Some(left) => {
+            let mut s = format!("{} {:>3.0}% left", crate::ui::bar(Some(left), 12), left);
+            if let Some(r) = usage.resets_at {
+                s.push_str(&crate::ui::dim(&format!(" · resets {}", r.format("%H:%M"))));
+            }
+            if let Some(w) = usage.weekly_left_percent {
+                s.push_str(&crate::ui::dim(&format!(" · week {w:.0}% left")));
+            }
+            s
+        }
+        None => format!(
+            "{} {}",
+            crate::ui::dim("············"),
+            crate::ui::dim(&format!(
+                "no usage report · runs until {} says stop",
+                agent.name
+            ))
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -522,5 +564,19 @@ mod tests {
             usage.note.as_deref(),
             Some("from agy usage (Claude and GPT models)")
         );
+    }
+
+    #[test]
+    fn min_left_percent_checks_both_windows() {
+        let u = |p, w| Usage {
+            left_percent: p,
+            weekly_left_percent: w,
+            ..Usage::default()
+        };
+        assert_eq!(u(Some(80.0), Some(0.5)).min_left_percent(), Some(0.5));
+        assert_eq!(u(Some(12.0), Some(50.0)).min_left_percent(), Some(12.0));
+        assert_eq!(u(None, Some(0.8)).min_left_percent(), Some(0.8));
+        assert_eq!(u(Some(5.0), None).min_left_percent(), Some(5.0));
+        assert_eq!(u(None, None).min_left_percent(), None);
     }
 }

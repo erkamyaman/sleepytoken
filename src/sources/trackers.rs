@@ -97,7 +97,7 @@ fn curl_json(url: &str, headers: &[String], body: Option<&Value>) -> Option<Valu
     }
     cmd.arg(url);
     let out = util::run_capture(&mut cmd, Duration::from_secs(30));
-    let _ = std::fs::remove_dir_all(&dir);
+    drop(std::fs::remove_dir_all(&dir));
     serde_json::from_str(&out?.stdout).ok()
 }
 
