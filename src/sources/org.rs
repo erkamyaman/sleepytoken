@@ -199,7 +199,7 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
 }
 
 fn snippet(parts: &[String], body: &[&str], max: usize) -> String {
-    let mut text = parts.join(" ");
+    let mut text = plain(&parts.join(" "));
     for line in body {
         if text.len() >= max {
             break;
@@ -230,12 +230,18 @@ pub fn parse(
     let mut out = Vec::new();
 
     // Split into entries: (start line, heading or None for the preamble, body lines).
-    let mut starts: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| heading(l, &kw).is_some())
-        .map(|(i, _)| i)
-        .collect();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut in_block = false;
+    for (i, l) in lines.iter().enumerate() {
+        let lower = l.trim().to_ascii_lowercase();
+        if lower.starts_with("#+begin") {
+            in_block = true;
+        } else if lower.starts_with("#+end") {
+            in_block = false;
+        } else if !in_block && heading(l, &kw).is_some() {
+            starts.push(i);
+        }
+    }
     let preamble_end = starts.first().copied().unwrap_or(lines.len());
     starts.push(lines.len());
 
@@ -264,10 +270,8 @@ pub fn parse(
         });
         let text = prose(pre);
         let chars: usize = text.iter().map(|l| l.len()).sum();
-        let when = latest_date(pre)
-            .unwrap_or(file_when)
-            .max(file_when.min(Local::now()));
-        if chars >= 60 && note_ok(file_when) {
+        let when = latest_date(pre).unwrap_or(file_when);
+        if chars >= 60 && note_ok(when) {
             let head = title.unwrap_or_default();
             let snip = snippet(&[head], &text, 500);
             let weight = 0.75 + 0.5 * ideas::marker_weight(&snip);
@@ -293,12 +297,12 @@ pub fn parse(
         let dead = done || archived || stack.iter().any(|(_, _, d)| *d);
         let path: Vec<String> = stack.iter().map(|(_, t, _)| t.clone()).collect();
         stack.push((h.level, h.title.clone(), dead));
-        if dead || h.title.len() < 4 {
+        if dead {
             continue;
         }
 
         let body = &lines[start + 1..end];
-        let when = latest_date(body).unwrap_or(file_when);
+        let when = latest_date(&lines[start..end]).unwrap_or(file_when);
         let text = prose(body);
         let tags = if h.tags.is_empty() {
             String::new()
@@ -306,7 +310,10 @@ pub fn parse(
             format!(" :{}:", h.tags.join(":"))
         };
 
+        // A very short title says too little on its own; its body tasks still count.
+        let titled = h.title.len() >= 4;
         match h.keyword {
+            _ if !titled => {}
             Some(k) if !NOTE_KEYWORDS.contains(&k) => {
                 let weight = match k {
                     "WAIT" | "WAITING" => 2.0,
@@ -343,6 +350,7 @@ fn checkbox_lines(
     mut push: impl FnMut(usize, String, DateTime<Local>, f64),
 ) {
     let mut in_block = false;
+    let mut in_drawer = false;
     for (i, raw) in body.iter().enumerate() {
         let line = raw.trim();
         let lower = line.to_ascii_lowercase();
@@ -353,6 +361,14 @@ fn checkbox_lines(
             continue;
         }
         if in_block {
+            continue;
+        }
+        if in_drawer {
+            in_drawer = !line.eq_ignore_ascii_case(":end:");
+            continue;
+        }
+        if line.len() > 2 && line.starts_with(':') && line.ends_with(':') && !line.contains(' ') {
+            in_drawer = true;
             continue;
         }
         let unchecked = ["- [ ]", "+ [ ]", "* [ ]"]
@@ -367,7 +383,7 @@ fn checkbox_lines(
         };
         push(
             offset + i,
-            util::cut(&format!("{}{}", context(path), plain(text)), 500),
+            util::cut(&plain(&format!("{}{}", context(path), text)), 500),
             when,
             weight,
         );
@@ -401,7 +417,6 @@ fn is_archive(p: &Path) -> bool {
 
 /// Every `.org` file under the org folders (a folder may also be a single file).
 pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
-    let max_age = (cfg.days() * 8).max(60);
     let mut files = Vec::new();
     for dir in org_dirs(cfg) {
         if dir.is_file() {
@@ -421,16 +436,17 @@ pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
             .flatten()
         {
             let p = entry.path();
-            if p.extension().is_some_and(|e| e == "org")
-                && !is_archive(p)
-                && util::modified_within(p, max_age)
-            {
+            // No file-age cutoff: open tasks stay open however old the file is.
+            // Old notes are left out by their own dates in `parse`.
+            if p.extension().is_some_and(|e| e == "org") && !is_archive(p) {
                 files.push(p.to_path_buf());
             }
         }
     }
     files.sort();
-    files.dedup();
+    // The same file reached through a symlinked folder is read once.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|f| seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())));
     let mut items = Vec::new();
     for path in &files {
         let Some(body) = util::read_text(path, 4 * 1024 * 1024) else {
@@ -530,6 +546,35 @@ We keep hitting flaky canaries; maybe we should build a retry dashboard.
         assert!(!texts.iter().any(|t| t.contains("not a box")));
         assert!(!texts.iter().any(|t| t.contains("already done")));
         assert_eq!(items.len(), 4);
+    }
+
+    #[test]
+    fn review_edge_cases() {
+        let body = "#+title: Old preamble
+[2020-01-01 Wed]
+Preamble prose that is long enough to be a note but is dated years ago.
+* TODO Review [[https://example.org][design draft]]
+* UI
+- [ ] Improve keyboard navigation in all menus
+* Old design [2020-01-01 Wed]
+Enough prose in this old design note to pass the length check easily.
+* Notes
+:LOGBOOK:
+Idea: internal historical task only
+:END:
+#+begin_src org
+* TODO Example task that must not become an idea
+#+end_src
+";
+        let items = parse(body, "org", "e.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "TODO: Review design draft",
+                "(under \"UI\") Improve keyboard navigation in all menus"
+            ]
+        );
     }
 
     #[test]

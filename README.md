@@ -193,7 +193,8 @@ picker = "claude"     # which agent picks the work
 [sources]
 skip = ["apple-notes"]          # or only = ["markdown", "claude"]
 markdown = ["~/vault"]          # note folders (replaces the defaults)
-org = ["~/org"]                 # org folders or files (default: the markdown folders, else ~/org)
+org = ["~/org"]                 # org folders or files (default: the markdown folders;
+                                # without those, ~/org, ~/Org, ~/Documents/org, ~/notes, ~/Notes)
 repos = ["~/code"]              # where your repositories are
 
 [agents.gemini]
