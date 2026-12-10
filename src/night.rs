@@ -640,6 +640,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let st = &mut s.agents[i];
         st.runs += 1;
         st.minutes += (Local::now() - started).num_minutes();
+        let ended_externally = Local::now() >= opts.wake || runner::stopped();
         let mut retire = false;
         match &outcome {
             Outcome::Limit(reset) => {
@@ -661,6 +662,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 );
             }
             Outcome::Ok => st.failures_in_row = 0,
+            Outcome::Timeout if ended_externally => {}
             Outcome::Failed(_) | Outcome::Timeout => {
                 st.failures_in_row += 1;
                 retire = st.failures_in_row >= 3;
@@ -699,7 +701,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 t.failures += 1;
                 log.emit("fail", me, &t.slug, msg);
             }
-            Outcome::Timeout if Local::now() >= opts.wake || runner::stopped() => {}
+            Outcome::Timeout if ended_externally => {}
             Outcome::Timeout => {
                 t.failures += 1;
                 log.emit(
