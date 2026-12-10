@@ -191,7 +191,17 @@ fn real_main(cli: Cli) -> Result<()> {
         Cmd::Ideas { limit, json } => {
             let every = agents::all(&cfg);
             let (items, reports) = sources::collect(&cfg, &every);
-            let ranked = ideas::rank(items, limit);
+            let done_texts: Vec<String> = tasks::load_history()
+                .into_iter()
+                .flat_map(|h| {
+                    let mut v = vec![h.title];
+                    if !h.brief.is_empty() {
+                        v.push(h.brief);
+                    }
+                    v
+                })
+                .collect();
+            let ranked = ideas::rank(items, limit, &done_texts);
             if json {
                 println!("{}", serde_json::to_string_pretty(&ranked)?);
                 return Ok(());

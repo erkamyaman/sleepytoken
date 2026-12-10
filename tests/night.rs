@@ -220,3 +220,74 @@ fn dry_run_starts_no_agent() {
         0
     );
 }
+
+#[test]
+fn finished_ideas_are_remembered_until_task_folder_is_discarded() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    // Pin a task whose text matches one of the notes ideas, run with steady so it completes fast.
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "a menu bar moon that shows tokens left",
+            "--for",
+            "2m",
+            "--agents",
+            "steady",
+            "--max-tasks",
+            "1",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // History is stored in SLEEPYTOKEN_HOME/history.json and drops the finished idea from ranking.
+    let history_path = root.join("state/history.json");
+    assert!(history_path.is_file());
+    let ideas_after = sleepytoken(&root, &config)
+        .args(["ideas", "--json"])
+        .output()
+        .unwrap();
+    assert!(ideas_after.status.success());
+    let after_json: serde_json::Value = serde_json::from_slice(&ideas_after.stdout).unwrap();
+    let after_texts: Vec<&str> = after_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        !after_texts.iter().any(|t| t.contains("menu bar moon")),
+        "finished idea should be filtered out: {after_texts:?}"
+    );
+
+    // Discarding the finished task folder allows the idea to return.
+    let history: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&history_path).unwrap()).unwrap();
+    let task_dir = PathBuf::from(history[0]["dir"].as_str().unwrap());
+    std::fs::remove_dir_all(&task_dir).unwrap();
+
+    let ideas_restored = sleepytoken(&root, &config)
+        .args(["ideas", "--json"])
+        .output()
+        .unwrap();
+    assert!(ideas_restored.status.success());
+    let restored_json: serde_json::Value = serde_json::from_slice(&ideas_restored.stdout).unwrap();
+    let restored_texts: Vec<&str> = restored_json
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["text"].as_str().unwrap())
+        .collect();
+    assert!(
+        restored_texts.iter().any(|t| t.contains("menu bar moon")),
+        "discarded idea should be pickable again: {restored_texts:?}"
+    );
+}

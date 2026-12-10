@@ -360,6 +360,67 @@ pub fn note_stop(dir: &Path, agent: &str, why: &str, last_words: &str) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Remembered {
+    pub title: String,
+    #[serde(default)]
+    pub brief: String,
+    pub dir: PathBuf,
+}
+
+const MAX_HISTORY: usize = 100;
+
+pub fn history_path() -> PathBuf {
+    util::state_dir().join("history.json")
+}
+
+pub fn load_history() -> Vec<Remembered> {
+    load_history_from(&history_path())
+}
+
+fn load_history_from(path: &Path) -> Vec<Remembered> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let entries: Vec<Remembered> = serde_json::from_str(&text).unwrap_or_default();
+    entries.into_iter().filter(|e| e.dir.is_dir()).collect()
+}
+
+pub fn remember_tasks(tasks: &[Task]) {
+    remember_tasks_at(&history_path(), tasks);
+}
+
+fn remember_tasks_at(path: &Path, tasks: &[Task]) {
+    let finished: Vec<&Task> = tasks
+        .iter()
+        .filter(|t| t.status == Status::Done && t.dir.is_dir())
+        .collect();
+    if finished.is_empty() {
+        return;
+    }
+    let mut entries = load_history_from(path);
+    for t in finished {
+        entries.retain(|e| e.dir != t.dir);
+        entries.push(Remembered {
+            title: t.title.clone(),
+            brief: t.brief.clone(),
+            dir: t.dir.clone(),
+        });
+    }
+    if entries.len() > MAX_HISTORY {
+        let drop_n = entries.len() - MAX_HISTORY;
+        entries.drain(0..drop_n);
+    }
+    if let Some(parent) = path.parent() {
+        drop(std::fs::create_dir_all(parent));
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&entries)
+        && let Err(err) = std::fs::write(path, text)
+    {
+        crate::ui::fail(&format!("failed to write {}: {err}", path.display()));
+    }
+}
+
 pub fn queue_path() -> PathBuf {
     util::state_dir().join("queue.md")
 }
@@ -470,5 +531,30 @@ mod tests {
         assert!(t.repo.is_none());
         let t2 = from_pick(&pick, &[], night, std::slice::from_ref(&t));
         assert_eq!(t2.slug, "fix-it-2");
+    }
+
+    #[test]
+    fn history_remembers_done_tasks_and_forgets_discarded_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let history = tmp.path().join("state/history.json");
+        let night = tmp.path().join("night");
+
+        let mut done_task = pinned("Build menu bar moon", "", &night, &[]);
+        prepare(&mut done_task, "2026-12-09").unwrap();
+        done_task.status = Status::Done;
+
+        let mut failed_task = pinned("Broken experiment", "", &night, &[done_task.clone()]);
+        prepare(&mut failed_task, "2026-12-09").unwrap();
+        failed_task.status = Status::Failed;
+
+        remember_tasks_at(&history, &[done_task.clone(), failed_task]);
+        let loaded = load_history_from(&history);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "Build menu bar moon");
+        assert_eq!(loaded[0].dir, done_task.dir);
+
+        // Discarding the task folder allows the idea to be picked again.
+        std::fs::remove_dir_all(&done_task.dir).unwrap();
+        assert!(load_history_from(&history).is_empty());
     }
 }

@@ -122,7 +122,18 @@ fn recency(when: DateTime<Local>) -> f64 {
     (0.5f64).powf(age / 14.0).max(0.15)
 }
 
-pub fn rank(items: Vec<Item>, limit: usize) -> Vec<Candidate> {
+pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
+    let done_sets: Vec<(String, HashSet<String>)> = done
+        .iter()
+        .map(|d| (d.trim().to_lowercase(), words(d)))
+        .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
+        .collect();
+    let already_done = |text: &str, set: &HashSet<String>| -> bool {
+        let lower = text.to_lowercase();
+        done_sets.iter().any(|(raw, dset)| {
+            similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
+        })
+    };
     let mut groups: Vec<(HashSet<String>, Candidate)> = Vec::new();
     for item in items {
         let text = redact(&item.text);
@@ -130,6 +141,9 @@ pub fn rank(items: Vec<Item>, limit: usize) -> Vec<Candidate> {
             continue;
         }
         let set = words(&text);
+        if already_done(&text, &set) {
+            continue;
+        }
         let base = item.weight * recency(item.when);
         if let Some((_, c)) = groups.iter_mut().find(|(w, _)| similar(w, &set)) {
             c.mentions += 1;
@@ -263,12 +277,34 @@ mod tests {
                 2,
             ),
         ];
-        let ranked = rank(items, 10);
+        let ranked = rank(items, 10, &[]);
         assert_eq!(ranked.len(), 3);
         assert!(ranked[0].text.contains("grok"));
         assert_eq!(ranked[0].mentions, 2);
         assert_eq!(ranked[0].sources, ["claude session", "markdown"]);
         assert!(ranked[2].text.contains("pottery"));
         assert_eq!(ranked[0].id, 1);
+    }
+
+    #[test]
+    fn drops_already_finished_ideas() {
+        let items = vec![
+            item(
+                "Idea: build a menu bar moon that shows tokens left",
+                "markdown",
+                2.0,
+                1,
+            ),
+            item(
+                "research usage limits of every coding agent",
+                "codex session",
+                2.0,
+                2,
+            ),
+        ];
+        let done = vec!["menu bar moon that shows tokens left".to_string()];
+        let ranked = rank(items, 10, &done);
+        assert_eq!(ranked.len(), 1);
+        assert!(ranked[0].text.contains("usage limits"));
     }
 }
