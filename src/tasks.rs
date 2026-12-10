@@ -324,21 +324,37 @@ fn git(dir: &Path, args: &[&str]) -> Option<util::Output> {
     )
 }
 
-pub fn checkpoint(dir: &Path, message: &str) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checkpoint {
+    Saved(String),
+    NothingNew,
+    Failed,
+}
+
+pub fn checkpoint(dir: &Path, message: &str) -> Checkpoint {
     if !dir.join(".git").exists() {
-        return None;
+        return Checkpoint::NothingNew;
     }
-    git(dir, &["add", "-A"])?;
-    let stat = git(dir, &["diff", "--cached", "--shortstat"])?
-        .stdout
-        .trim()
-        .to_string();
+    let Some(add) = git(dir, &["add", "-A"]) else {
+        return Checkpoint::Failed;
+    };
+    if !add.ok {
+        return Checkpoint::Failed;
+    }
+    let Some(diff) = git(dir, &["diff", "--cached", "--shortstat"]) else {
+        return Checkpoint::Failed;
+    };
+    if !diff.ok {
+        return Checkpoint::Failed;
+    }
+    let stat = diff.stdout.trim().to_string();
     if stat.is_empty() {
-        return None;
+        return Checkpoint::NothingNew;
     }
-    git(dir, &["commit", "-q", "--no-verify", "-m", message])
-        .filter(|o| o.ok)
-        .map(|_| stat)
+    match git(dir, &["commit", "-q", "--no-verify", "-m", message]) {
+        Some(out) if out.ok => Checkpoint::Saved(stat),
+        _ => Checkpoint::Failed,
+    }
 }
 
 pub fn note_stop(dir: &Path, agent: &str, why: &str, last_words: &str) {
@@ -440,9 +456,21 @@ mod tests {
         prepare(&mut task, "2026-12-08").unwrap();
         std::fs::write(task.dir.join("main.rs"), "fn main() {}\n").unwrap();
         std::fs::write(task.dir.join(".sleepytoken/01.log"), "log").unwrap();
-        let stat = checkpoint(&task.dir, "sleepytoken: test").unwrap();
+        let Checkpoint::Saved(stat) = checkpoint(&task.dir, "sleepytoken: test") else {
+            panic!("expected checkpoint to save new work");
+        };
         assert!(stat.contains("2 files changed"), "{stat}");
-        assert_eq!(checkpoint(&task.dir, "again"), None);
+        assert_eq!(checkpoint(&task.dir, "again"), Checkpoint::NothingNew);
+
+        std::fs::write(task.dir.join("next.rs"), "pub fn x() {}\n").unwrap();
+        let lock = task.dir.join(".git/index.lock");
+        std::fs::write(&lock, "").unwrap();
+        assert_eq!(checkpoint(&task.dir, "locked"), Checkpoint::Failed);
+        std::fs::remove_file(&lock).unwrap();
+        assert!(matches!(
+            checkpoint(&task.dir, "unlocked"),
+            Checkpoint::Saved(_)
+        ));
         note_stop(
             &task.dir,
             "claude",
