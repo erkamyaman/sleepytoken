@@ -115,7 +115,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 | --- | --- | --- |
 | Claude Code | `claude -p`, edits accepted, `git push`, `gh` and publishing blocked | its session logs: limit messages and reset time |
 | Codex | `codex exec --sandbox workspace-write` | its session files: 5-hour and weekly windows, used percent and reset time |
-| Gemini CLI | `gemini --approval-mode yolo` | its quota message |
+| Gemini CLI | `gemini --approval-mode yolo` | its quota message; with `daily_requests` set, an estimate from the replies in its session files over the last 24 hours (it stores no quota itself) |
 | Antigravity CLI (`agy`) | `agy -p --mode accept-edits --sandbox`, `proceed-in-sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
 | Grok CLI | `grok --prompt` | its limit message |
 | Cursor | `cursor-agent -p --force` | its limit message |
@@ -199,7 +199,8 @@ org = ["~/org"]                 # org folders or files (default: the markdown fo
 repos = ["~/code"]              # where your repositories are
 
 [agents.gemini]
-enabled = false
+enabled = false                 # skip an agent
+daily_requests = 1000           # or give Gemini your account's daily request limit, so `status` can show what is left
 
 [agents.mine]                   # any other agent
 command = ["my-agent", "--yes", "{prompt}"]

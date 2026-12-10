@@ -702,7 +702,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             (started + chrono::Duration::minutes(opts.run_minutes as i64)).min(opts.wake);
         let live_usage = matches!(
             agent.usage,
-            crate::agents::UsageKind::Codex | crate::agents::UsageKind::Agy
+            crate::agents::UsageKind::Codex
+                | crate::agents::UsageKind::Agy
+                | crate::agents::UsageKind::Gemini
         );
         let mut last_save = std::time::Instant::now();
         let mut last_check = std::time::Instant::now();
@@ -943,6 +945,7 @@ mod tests {
             sessions: vec![],
             usage: crate::agents::UsageKind::Codex,
             reserve_percent: Some(20.0),
+            daily_requests: None,
             path: None,
         };
         let high = Usage {

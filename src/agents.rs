@@ -8,6 +8,7 @@ pub enum UsageKind {
     Codex,
     Claude,
     Agy,
+    Gemini,
     None,
 }
 
@@ -26,6 +27,7 @@ pub struct Agent {
     pub sessions: Vec<SessionDir>,
     pub usage: UsageKind,
     pub reserve_percent: Option<f64>,
+    pub daily_requests: Option<u64>,
     pub path: Option<PathBuf>,
 }
 
@@ -87,7 +89,7 @@ const BUILTINS: &[Builtin] = &[
         command: &["gemini", "--approval-mode", "yolo", "{prompt}"],
         limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED"],
         sessions: &[("~/.gemini/tmp", &["json"], Some("/chats/"))],
-        usage: UsageKind::None,
+        usage: UsageKind::Gemini,
     },
     Builtin {
         name: "agy",
@@ -231,6 +233,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                 .collect(),
             usage: b.usage,
             reserve_percent: None,
+            daily_requests: None,
             path: None,
         })
         .collect();
@@ -245,6 +248,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                     sessions: Vec::new(),
                     usage: UsageKind::None,
                     reserve_percent: None,
+                    daily_requests: None,
                     path: None,
                 };
                 apply(&mut agent, over);
@@ -280,6 +284,9 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
     }
     if let Some(reserve) = over.reserve_percent {
         agent.reserve_percent = (reserve > 0.0).then_some(reserve);
+    }
+    if let Some(limit) = over.daily_requests {
+        agent.daily_requests = (limit > 0).then_some(limit);
     }
 }
 
