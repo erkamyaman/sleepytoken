@@ -312,6 +312,7 @@ mod windows_tests {
             usage: UsageKind::None,
             path: None,
             reserve_percent: None,
+            daily_requests: None,
         }
     }
 

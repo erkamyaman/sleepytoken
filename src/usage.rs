@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -33,6 +34,7 @@ pub fn read(agent: &Agent) -> Usage {
         UsageKind::Codex => codex(agent),
         UsageKind::Claude => claude(agent),
         UsageKind::Agy => agy(agent),
+        UsageKind::Gemini => gemini(agent),
         UsageKind::None => Usage::default(),
     }
 }
@@ -206,6 +208,81 @@ fn message_text(value: &Value) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         _ => String::new(),
+    }
+}
+
+/// Gemini CLI keeps no quota or reset time on disk (the numbers come from the API when you run /stats), but it does
+/// record every model reply with a timestamp in its session files. With the daily request limit of your account
+/// (`daily_requests`, e.g. 1000 for a Google login) the replies of the last 24 hours give an estimate of what is left.
+fn gemini(agent: &Agent) -> Usage {
+    let Some(limit) = agent.daily_requests.filter(|l| *l > 0) else {
+        return Usage::default();
+    };
+    let since = Local::now() - chrono::Duration::hours(24);
+    let mut seen = HashSet::new();
+    for dir in &agent.sessions {
+        let root = util::expand(&dir.dir);
+        for entry in WalkDir::new(&root).max_depth(6).into_iter().flatten() {
+            let path = entry.path();
+            let is_session = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e == "json" || e == "jsonl")
+                && path.components().any(|c| c.as_os_str() == "chats");
+            if !is_session || !util::modified_within(path, 2) {
+                continue;
+            }
+            if let Some(text) = util::read_text(path, 64 * 1024 * 1024) {
+                gemini_replies(&text, &path.to_string_lossy(), since, &mut seen);
+            }
+        }
+    }
+    gemini_usage(seen.len() as u64, limit)
+}
+
+/// Collects the ids of the model replies in one session file that are newer than `since`. Older Gemini CLI versions
+/// write one JSON object with a `messages` array, newer ones one message per line.
+pub fn gemini_replies(text: &str, tag: &str, since: DateTime<Local>, seen: &mut HashSet<String>) {
+    fn take(msg: &Value, since: DateTime<Local>, seen: &mut HashSet<String>, fallback: String) {
+        if msg.get("type").and_then(Value::as_str) != Some("gemini") {
+            return;
+        }
+        let recent = msg
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+            .is_some_and(|t| t >= since);
+        if recent {
+            let id = msg.get("id").and_then(Value::as_str).map(str::to_string);
+            seen.insert(id.unwrap_or(fallback));
+        }
+    }
+    let mut values: Vec<Value> = Vec::new();
+    if let Ok(whole) = serde_json::from_str::<Value>(text) {
+        values.push(whole);
+    } else {
+        values.extend(text.lines().filter_map(|l| serde_json::from_str(l).ok()));
+    }
+    for (n, value) in values.iter().enumerate() {
+        match value.get("messages").and_then(Value::as_array) {
+            Some(messages) => {
+                for (i, m) in messages.iter().enumerate() {
+                    take(m, since, seen, format!("{tag}:{n}:{i}"));
+                }
+            }
+            None => take(value, since, seen, format!("{tag}:{n}")),
+        }
+    }
+}
+
+pub fn gemini_usage(used: u64, limit: u64) -> Usage {
+    let left = (100.0 - used as f64 * 100.0 / limit as f64).clamp(0.0, 100.0);
+    Usage {
+        left_percent: Some(left),
+        note: Some(format!(
+            "about {used} of {limit} requests in the last 24 hours, counted from its session files"
+        )),
+        ..Usage::default()
     }
 }
 
@@ -710,5 +787,86 @@ mod tests {
         .unwrap();
         let matcher = limits::Matcher::new(&[]);
         assert!(claude_file(&file, &matcher, now).is_none());
+    }
+
+    fn gemini_agent(root: &Path, daily: Option<u64>) -> Agent {
+        Agent {
+            name: "gemini".into(),
+            command: vec!["gemini".into()],
+            limit_patterns: vec![],
+            sessions: vec![crate::agents::SessionDir {
+                dir: root.to_string_lossy().into_owned(),
+                exts: vec!["json".into()],
+                contains: None,
+            }],
+            usage: UsageKind::Gemini,
+            reserve_percent: None,
+            daily_requests: daily,
+            path: None,
+        }
+    }
+
+    #[test]
+    fn gemini_counts_replies_of_the_last_day_from_both_file_formats() {
+        let now = Local::now();
+        let ts = |h: i64| (now - chrono::Duration::hours(h)).to_rfc3339();
+        let since = now - chrono::Duration::hours(24);
+        let mut seen = HashSet::new();
+        // older versions: one JSON object with all messages
+        let old = serde_json::json!({"sessionId": "a", "messages": [
+            {"id": "1", "timestamp": ts(2), "type": "user", "content": "hi"},
+            {"id": "2", "timestamp": ts(2), "type": "gemini", "content": "ok", "tokens": {"total": 10}},
+            {"id": "3", "timestamp": ts(30), "type": "gemini", "content": "yesterday"},
+        ]});
+        gemini_replies(&old.to_string(), "a.json", since, &mut seen);
+        assert_eq!(seen.len(), 1);
+        // newer versions: one message per line, with metadata lines and a rewritten message
+        let new = format!(
+            "{}
+{}
+{}
+{}
+{}
+not json
+",
+            serde_json::json!({"sessionId": "b", "projectHash": "h"}),
+            serde_json::json!({"id": "4", "timestamp": ts(1), "type": "gemini", "content": "a"}),
+            serde_json::json!({"id": "5", "timestamp": ts(1), "type": "gemini", "content": "b"}),
+            serde_json::json!({"id": "5", "timestamp": ts(1), "type": "gemini", "content": "b again"}),
+            serde_json::json!({"$set": {"lastUpdated": ts(0)}}),
+        );
+        gemini_replies(&new, "b.jsonl", since, &mut seen);
+        assert_eq!(seen.len(), 3, "ids 2, 4 and 5; the repeated id counts once");
+    }
+
+    #[test]
+    fn gemini_usage_is_an_estimate_from_the_daily_limit() {
+        let usage = gemini_usage(250, 1000);
+        assert_eq!(usage.left_percent, Some(75.0));
+        assert!(usage.blocked_until.is_none() && usage.resets_at.is_none());
+        assert!(usage.note.unwrap().contains("250 of 1000"));
+        assert_eq!(gemini_usage(1200, 1000).left_percent, Some(0.0));
+    }
+
+    #[test]
+    fn gemini_reads_session_files_only_when_a_daily_limit_is_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let chats = dir.path().join("abc123").join("chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let ts = Local::now().to_rfc3339();
+        let messages: Vec<Value> = (0..40)
+            .map(|i| serde_json::json!({"id": format!("m{i}"), "timestamp": ts, "type": "gemini", "content": "x"}))
+            .collect();
+        let body = serde_json::json!({"sessionId": "s", "messages": messages}).to_string();
+        std::fs::write(chats.join("session-1.json"), &body).unwrap();
+        // a file outside a chats folder is not a session
+        std::fs::write(dir.path().join("abc123").join("other.json"), &body).unwrap();
+        let usage = gemini(&gemini_agent(dir.path(), Some(100)));
+        assert_eq!(usage.left_percent, Some(60.0));
+        assert!(
+            gemini(&gemini_agent(dir.path(), None))
+                .left_percent
+                .is_none()
+        );
     }
 }
