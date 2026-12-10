@@ -1,5 +1,18 @@
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
+
+/// Like `println!`, but a closed stdout (e.g. `sleepytoken replay | head`) exits
+/// quietly instead of panicking.
+macro_rules! safe_println {
+    ($($arg:tt)*) => {{
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*)
+            && e.kind() == std::io::ErrorKind::BrokenPipe
+        {
+            std::process::exit(0);
+        }
+    }};
+}
+pub(crate) use safe_println;
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -85,11 +98,11 @@ pub fn bar(left_percent: Option<f64>, width: usize) -> String {
 }
 
 pub fn banner(version: &str) {
-    println!("{} {}", moon("☾ sleepytoken"), dim(&format!("v{version}")));
+    safe_println!("{} {}", moon("☾ sleepytoken"), dim(&format!("v{version}")));
 }
 
 pub fn step(text: &str) {
-    println!("{} {text}", blue("▸"));
+    safe_println!("{} {text}", blue("▸"));
 }
 
 pub fn ok(text: &str) {

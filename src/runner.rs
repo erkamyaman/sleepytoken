@@ -31,7 +31,7 @@ pub enum Outcome {
     Limit(Option<DateTime<Local>>),
     Reserved,
     Failed(String),
-    Timeout,
+    Timeout(DateTime<Local>),
 }
 
 pub fn invoke(
@@ -77,6 +77,7 @@ pub fn invoke(
     };
     let mut last_tick = std::time::Instant::now();
     let mut reserved = false;
+    let mut timed_out_at = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -92,6 +93,7 @@ pub fn invoke(
                 }
             }
             _ => {
+                timed_out_at = Some(Local::now());
                 stop(&mut child);
                 break None;
             }
@@ -104,7 +106,7 @@ pub fn invoke(
         return if reserved {
             Outcome::Reserved
         } else {
-            Outcome::Timeout
+            Outcome::Timeout(timed_out_at.unwrap_or_else(Local::now))
         };
     };
     let exit = if status.success() {

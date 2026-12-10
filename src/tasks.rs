@@ -77,10 +77,10 @@ impl Task {
 pub fn parse_picks(output: &str) -> Vec<Pick> {
     let starts: Vec<usize> = output.match_indices('[').map(|(i, _)| i).collect();
     let ends: Vec<usize> = output.match_indices(']').map(|(i, _)| i).collect();
-    for &start in &starts {
-        for &end in ends.iter().rev() {
-            if end <= start {
-                break;
+    for &end in ends.iter().rev() {
+        for &start in starts.iter().rev() {
+            if start >= end {
+                continue;
             }
             if let Ok(picks) = serde_json::from_str::<Vec<Pick>>(&output[start..=end])
                 && !picks.is_empty()
@@ -230,9 +230,30 @@ fn unique_slug(base: &str, taken: &[Task]) -> String {
     slug
 }
 
+fn unique_branch(repo: &Path, base: &str) -> String {
+    let mut candidate = base.to_string();
+    for n in 2..=100 {
+        let exists = util::run_capture(
+            Command::new("git")
+                .arg("-C")
+                .arg(repo)
+                .args(["show-ref", "--verify", "--quiet"])
+                .arg(format!("refs/heads/{candidate}")),
+            Duration::from_secs(10),
+        )
+        .is_some_and(|o| o.ok);
+        if !exists {
+            return candidate;
+        }
+        candidate = format!("{base}-{n}");
+    }
+    candidate
+}
+
 pub fn prepare(task: &mut Task, date: &str) -> anyhow::Result<()> {
     if let (true, Some(repo)) = (task.kind == "fix", task.repo.clone()) {
-        let branch = format!("sleepytoken/{date}-{}", task.slug);
+        let base = format!("sleepytoken/{date}-{}", task.slug);
+        let branch = unique_branch(&repo, &base);
         let out = util::run_capture(
             Command::new("git")
                 .arg("-C")
@@ -360,6 +381,92 @@ pub fn note_stop(dir: &Path, agent: &str, why: &str, last_words: &str) {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Remembered {
+    pub title: String,
+    #[serde(default)]
+    pub brief: String,
+    pub dir: PathBuf,
+}
+
+const MAX_HISTORY: usize = 100;
+
+pub fn history_path() -> PathBuf {
+    util::state_dir().join("history.json")
+}
+
+pub fn load_history() -> Vec<Remembered> {
+    load_history_from(&history_path())
+}
+
+fn load_history_from(path: &Path) -> Vec<Remembered> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let entries: Vec<Remembered> = serde_json::from_str(&text).unwrap_or_default();
+    entries.into_iter().filter(|e| e.dir.is_dir()).collect()
+}
+
+pub fn remember_tasks(tasks: &[Task]) {
+    remember_tasks_at(&history_path(), tasks);
+}
+
+fn absolute_dir(dir: &Path) -> PathBuf {
+    if let Ok(canon) = std::fs::canonicalize(dir) {
+        return canon;
+    }
+    if dir.is_absolute() {
+        return dir.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|cwd| cwd.join(dir))
+        .unwrap_or_else(|_| dir.to_path_buf())
+}
+
+fn remember_tasks_at(path: &Path, tasks: &[Task]) {
+    let finished: Vec<&Task> = tasks
+        .iter()
+        .filter(|t| t.status == Status::Done && t.dir.is_dir())
+        .collect();
+    if finished.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        drop(std::fs::create_dir_all(parent));
+    }
+    let lock_path = path.with_extension("lock");
+    let _lock = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()
+        .inspect(|f| {
+            let _ = f.lock();
+        });
+    let mut entries = load_history_from(path);
+    for t in finished {
+        let dir = absolute_dir(&t.dir);
+        entries.retain(|e| e.dir != dir && e.dir != t.dir);
+        entries.push(Remembered {
+            title: t.title.clone(),
+            brief: t.brief.clone(),
+            dir,
+        });
+    }
+    if entries.len() > MAX_HISTORY {
+        let drop_n = entries.len() - MAX_HISTORY;
+        entries.drain(0..drop_n);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&entries) {
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if let Err(err) = std::fs::write(&tmp, &text).and_then(|()| std::fs::rename(&tmp, path)) {
+            drop(std::fs::remove_file(&tmp));
+            crate::ui::fail(&format!("failed to write {}: {err}", path.display()));
+        }
+    }
+}
+
 pub fn queue_path() -> PathBuf {
     util::state_dir().join("queue.md")
 }
@@ -470,5 +577,72 @@ mod tests {
         assert!(t.repo.is_none());
         let t2 = from_pick(&pick, &[], night, std::slice::from_ref(&t));
         assert_eq!(t2.slug, "fix-it-2");
+    }
+
+    #[test]
+    fn history_remembers_done_tasks_and_forgets_discarded_folders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let history = tmp.path().join("state/history.json");
+        let night = tmp.path().join("night");
+
+        let mut done_task = pinned("Build menu bar moon", "", &night, &[]);
+        prepare(&mut done_task, "2026-12-09").unwrap();
+        done_task.status = Status::Done;
+
+        let mut failed_task = pinned("Broken experiment", "", &night, &[done_task.clone()]);
+        prepare(&mut failed_task, "2026-12-09").unwrap();
+        failed_task.status = Status::Failed;
+
+        remember_tasks_at(&history, &[done_task.clone(), failed_task]);
+        let loaded = load_history_from(&history);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].title, "Build menu bar moon");
+        assert!(loaded[0].dir.is_absolute());
+        assert_eq!(
+            loaded[0].dir,
+            std::fs::canonicalize(&done_task.dir).unwrap()
+        );
+
+        // Discarding the task folder allows the idea to be picked again.
+        std::fs::remove_dir_all(&done_task.dir).unwrap();
+        assert!(load_history_from(&history).is_empty());
+    }
+
+    #[test]
+    fn parse_picks_prefers_last_json_array() {
+        let out = "Example format:\n[{\"title\":\"Example task\"}]\n\nFinal choice:\n[{\"title\":\"Real task\",\"kind\":\"build\"}]\n";
+        let picks = parse_picks(out);
+        assert_eq!(picks.len(), 1);
+        assert_eq!(picks[0].title, "Real task");
+    }
+
+    #[test]
+    fn prepare_picks_unique_fix_branch_when_branch_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        assert!(git(&repo, &["init", "-q"]).is_some_and(|o| o.ok));
+        std::fs::write(repo.join("README.md"), "hi\n").unwrap();
+        assert!(git(&repo, &["add", "-A"]).is_some_and(|o| o.ok));
+        assert!(git(&repo, &["commit", "-q", "-m", "init"]).is_some_and(|o| o.ok));
+
+        let night1 = tmp.path().join("2026-12-09");
+        let night2 = tmp.path().join("2026-12-09-2");
+        let mut t1 = pinned("Fix bug", "", &night1, &[]);
+        t1.kind = "fix".into();
+        t1.repo = Some(repo.clone());
+        prepare(&mut t1, "2026-12-09").unwrap();
+        assert_eq!(t1.kind, "fix");
+        assert_eq!(t1.branch.as_deref(), Some("sleepytoken/2026-12-09-fix-bug"));
+
+        let mut t2 = pinned("Fix bug", "", &night2, &[]);
+        t2.kind = "fix".into();
+        t2.repo = Some(repo.clone());
+        prepare(&mut t2, "2026-12-09").unwrap();
+        assert_eq!(t2.kind, "fix");
+        assert_eq!(
+            t2.branch.as_deref(),
+            Some("sleepytoken/2026-12-09-fix-bug-2")
+        );
     }
 }

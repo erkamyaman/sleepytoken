@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -22,6 +22,7 @@ use crate::util;
 
 pub struct Options {
     pub prompt: Option<String>,
+    pub start_at: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub only_agents: Option<Vec<String>>,
     pub dry_run: bool,
@@ -49,6 +50,7 @@ struct Shared {
     tasks: Vec<Task>,
     agents: Vec<AgentState>,
     candidates: Vec<Candidate>,
+    done_titles: Vec<String>,
     refilling: bool,
     no_more_ideas: bool,
     start: DateTime<Local>,
@@ -57,6 +59,7 @@ struct Shared {
 fn refresh_report(shared: &Mutex<Shared>, night: &Path) {
     let s = shared.lock().unwrap_or_else(|e| e.into_inner());
     save(night, &s.tasks);
+    tasks::remember_tasks(&s.tasks);
     if let Err(err) = report::write(night, &s.tasks, &s.agents, s.start, Local::now()) {
         ui::fail(&format!("failed to write report: {err}"));
     }
@@ -77,14 +80,17 @@ fn night_dir(out: &Path, date: &str) -> PathBuf {
 }
 
 fn keep_awake() {
-    if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-        let _ = Command::new("caffeinate")
-            .args(["-i", "-w", &std::process::id().to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
-    }
+    static AWAKE: Once = Once::new();
+    AWAKE.call_once(|| {
+        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
+            let _ = Command::new("caffeinate")
+                .args(["-i", "-w", &std::process::id().to_string()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    });
 }
 
 fn sleep_until(when: DateTime<Local>) {
@@ -102,6 +108,33 @@ fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    let now = Local::now();
+    if opts.wake <= opts.start_at.unwrap_or(now) {
+        bail!("the wake time has already passed");
+    }
+    if let Some(start_at) = opts.start_at
+        && start_at > now
+    {
+        if opts.dry_run {
+            ui::step(&format!(
+                "dry run: would wait until {} before starting (until {})",
+                start_at.format("%a %H:%M"),
+                opts.wake.format("%a %H:%M")
+            ));
+        } else {
+            let _ = ctrlc::set_handler(runner::request_stop);
+            keep_awake();
+            ui::step(&format!(
+                "waiting until {} to start (keeping awake · Ctrl-C cancels)",
+                start_at.format("%a %H:%M")
+            ));
+            sleep_until(start_at);
+            if runner::stopped() {
+                ui::step("cancelled before start");
+                return Ok(());
+            }
+        }
+    }
     let start = Local::now();
     if opts.wake <= start {
         bail!("the wake time has already passed");
@@ -170,7 +203,24 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
 
     let (items, reports) = sources::collect(cfg, &every);
     let snippets = items.len();
-    let candidates = ideas::rank(items, 60);
+    let history = tasks::load_history();
+    let done_texts: Vec<String> = history
+        .iter()
+        .flat_map(|h| {
+            let mut v = vec![h.title.clone()];
+            if !h.brief.is_empty() {
+                v.push(h.brief.clone());
+            }
+            v
+        })
+        .collect();
+    let done_titles: Vec<String> = history
+        .iter()
+        .rev()
+        .take(25)
+        .map(|h| h.title.clone())
+        .collect();
+    let candidates = ideas::rank(items, 60, &done_texts);
     let source_names: Vec<String> = reports
         .iter()
         .filter(|r| r.items > 0)
@@ -253,6 +303,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 &candidates,
                 want,
                 &task_list,
+                &done_titles,
                 &night,
                 opts.wake,
             ) {
@@ -336,6 +387,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         tasks: task_list,
         agents: states,
         candidates,
+        done_titles,
         refilling: false,
         no_more_ideas: false,
         start,
@@ -355,8 +407,10 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
 
     let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     save(&night, &shared.tasks);
+    tasks::remember_tasks(&shared.tasks);
     let summary = report::write(&night, &shared.tasks, &shared.agents, start, Local::now())?;
     log.emit("end", "", "", &summary);
+    report::notify(&summary, cfg.notify_url.as_deref());
     Ok(())
 }
 
@@ -380,13 +434,14 @@ fn pick(
     candidates: &[Candidate],
     count: usize,
     taken: &[Task],
+    done: &[String],
     night: &Path,
     wake: DateTime<Local>,
 ) -> std::result::Result<Vec<tasks::Pick>, Outcome> {
     let dir = night.join(".picker");
     std::fs::create_dir_all(&dir).map_err(|e| Outcome::Failed(e.to_string()))?;
     let titles: Vec<String> = taken.iter().map(|t| t.title.clone()).collect();
-    let prompt = prompts::pick(candidates, count, &titles);
+    let prompt = prompts::pick(candidates, count, &titles, done);
     let n = std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
     let log = dir.join(format!("{:02}-{}.log", n + 1, agent.name));
     let deadline = (Local::now() + chrono::Duration::minutes(20)).min(wake);
@@ -540,9 +595,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 if ok {
                     s.refilling = true;
                 }
-                ok.then(|| (s.candidates.clone(), s.tasks.clone()))
+                ok.then(|| (s.candidates.clone(), s.tasks.clone(), s.done_titles.clone()))
             };
-            if let Some((candidates, taken)) = refill {
+            if let Some((candidates, taken, done_titles)) = refill {
                 let want = (opts.max_tasks - taken.len()).min(2);
                 log.emit(
                     "note",
@@ -550,7 +605,15 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     "",
                     &format!("{me} is choosing more work from your ideas"),
                 );
-                let result = pick(&agent, &candidates, want, &taken, night, opts.wake);
+                let result = pick(
+                    &agent,
+                    &candidates,
+                    want,
+                    &taken,
+                    &done_titles,
+                    night,
+                    opts.wake,
+                );
                 let mut s = lock();
                 s.refilling = false;
                 s.agents[i].runs += 1;
@@ -686,6 +749,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         let st = &mut s.agents[i];
         st.runs += 1;
         st.minutes += (Local::now() - started).num_minutes();
+        let ended_externally = match &outcome {
+            Outcome::Timeout(at) => *at >= opts.wake || runner::stopped(),
+            _ => false,
+        };
         let mut retire = false;
         match &outcome {
             Outcome::Limit(reset) => {
@@ -721,7 +788,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     ),
                 );
             }
-            Outcome::Failed(_) | Outcome::Timeout => {
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Failed(_) | Outcome::Timeout(_) => {
                 st.failures_in_row += 1;
                 retire = st.failures_in_row >= 3;
                 st.retired = retire;
@@ -759,8 +827,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 t.failures += 1;
                 log.emit("fail", me, &t.slug, msg);
             }
-            Outcome::Timeout if Local::now() >= opts.wake || runner::stopped() => {}
-            Outcome::Timeout => {
+            Outcome::Timeout(_) if ended_externally => {}
+            Outcome::Timeout(_) => {
                 t.failures += 1;
                 log.emit(
                     "fail",
@@ -783,11 +851,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             Outcome::Ok => None,
             Outcome::Limit(_) => Some("it hit its usage limit"),
             Outcome::Reserved => Some("it reached its morning budget reserve"),
-            Outcome::Timeout if Local::now() >= opts.wake => {
-                Some("the night ended at your wake time")
-            }
-            Outcome::Timeout if runner::stopped() => Some("you stopped the night"),
-            Outcome::Timeout => Some("its run took too long"),
+            Outcome::Timeout(at) if *at >= opts.wake => Some("the night ended at your wake time"),
+            Outcome::Timeout(_) if runner::stopped() => Some("you stopped the night"),
+            Outcome::Timeout(_) => Some("its run took too long"),
             Outcome::Failed(_) => Some("it exited with an error"),
         };
         if let Some(why) = stop_reason {
