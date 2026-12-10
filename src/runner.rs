@@ -311,6 +311,7 @@ mod windows_tests {
             sessions: vec![],
             usage: UsageKind::None,
             path: None,
+            reserve_percent: None,
         }
     }
 
@@ -325,7 +326,7 @@ mod windows_tests {
             tmp.path(),
             &tmp.path().join("log.txt"),
             Local::now() + chrono::Duration::seconds(60),
-            &mut || {},
+            &mut || TickAction::Continue,
         );
         assert_eq!(outcome, Outcome::Ok);
         assert!(tmp.path().join("done.txt").exists());
@@ -348,7 +349,7 @@ mod windows_tests {
             tmp.path(),
             &tmp.path().join("log.txt"),
             deadline,
-            &mut || {},
+            &mut || TickAction::Continue,
         );
         let pid: u32 = std::fs::read_to_string(tmp.path().join("tool.pid"))
             .expect("the agent started its tool before the deadline")
@@ -361,7 +362,7 @@ mod windows_tests {
                 .args(["/F", "/PID", &pid.to_string()])
                 .status();
         }
-        assert_eq!(outcome, Outcome::Timeout);
+        assert!(matches!(outcome, Outcome::Timeout(_)), "{outcome:?}");
         assert!(
             gone,
             "the tool the agent started (pid {pid}) is still running"
