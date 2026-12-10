@@ -107,6 +107,13 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
     {
         add("Jira", found, "assigned to you".into());
     }
+    // A line already read by a notes source is not counted again as a TODO comment.
+    let noted: std::collections::HashSet<String> = items
+        .iter()
+        .filter(|i| i.source != "TODO comment")
+        .map(|i| i.location.clone())
+        .collect();
+    items.retain(|i| i.source != "TODO comment" || !noted.contains(&i.location));
     (items, reports)
 }
 

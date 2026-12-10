@@ -1,6 +1,7 @@
 //! Org-mode files: open TODO entries (with the file's own `#+TODO:` keywords),
 //! checkboxes and idea lines, and recent plain notes as whole snippets.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -16,74 +17,81 @@ use crate::util;
 /// Keywords that mark reference material rather than an action.
 const NOTE_KEYWORDS: &[&str] = &["REF", "REFERENCE", "NOTE", "NOTES"];
 
+/// Largest file read, like the other note sources.
+const MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Most org items handed to ranking.
+const MAX_ITEMS: usize = 2000;
+
+/// Deepest folder level searched under an org folder.
+const MAX_DEPTH: usize = 8;
+
 #[derive(Debug)]
 struct Keywords {
     open: Vec<String>,
     done: Vec<String>,
 }
 
-/// A plain-list checkbox item: `-`, `+` or `*` bullet, then `[ ]`, `[X]`, `[x]` or `[-]`.
-/// Returns the rest of the line and whether the box is still open.
-fn checkbox(line: &str) -> Option<(&str, bool)> {
-    let rest = ["- ", "+ ", "* "]
-        .iter()
-        .find_map(|b| line.strip_prefix(b))?;
-    for (mark, open) in [("[ ]", true), ("[-]", true), ("[X]", false), ("[x]", false)] {
-        if let Some(text) = rest.strip_prefix(mark) {
-            return Some((text.trim(), open));
-        }
-    }
-    None
+fn is_heading(line: &str) -> bool {
+    let stars = line.bytes().take_while(|&b| b == b'*').count();
+    stars > 0 && matches!(line.as_bytes().get(stars), Some(b' ' | b'\t'))
 }
 
-/// Tracks `#+begin_NAME` … `#+end_NAME` blocks (and `#+begin:` … `#+end:` dynamic
-/// blocks). Only the end marker matching the open block closes it, so other
-/// `#+end_…` lines inside literal content stay content.
-#[derive(Default)]
-struct Blocks(Option<String>);
-
-impl Blocks {
-    /// True when the line is a block delimiter or inside a block.
-    fn skip(&mut self, line: &str) -> bool {
-        let t = line.trim().to_ascii_lowercase();
-        match &self.0 {
-            Some(name) => {
-                let closes = if name == ":" {
-                    t.starts_with("#+end:")
-                } else {
-                    t.strip_prefix("#+end_").is_some_and(|r| r.trim() == name)
-                };
-                if closes {
-                    self.0 = None;
+/// Blank out `#+begin_NAME` … `#+end_NAME` blocks (and `#+begin:` … `#+end:` dynamic
+/// blocks), keeping line numbers. A block counts only when its own end marker comes
+/// before the next heading, as in Org, so an unclosed example hides nothing.
+fn mask_blocks<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let mut out = lines.to_vec();
+    let mut i = 0;
+    while i < lines.len() {
+        if !lines[i].trim_start().starts_with("#+") {
+            i += 1;
+            continue;
+        }
+        let t = lines[i].trim().to_ascii_lowercase();
+        let end_marker = if let Some(rest) = t.strip_prefix("#+begin_") {
+            Some(format!(
+                "#+end_{}",
+                rest.split_whitespace().next().unwrap_or("")
+            ))
+        } else if t.starts_with("#+begin:") {
+            Some("#+end:".to_string())
+        } else {
+            None
+        };
+        if let Some(end_marker) = end_marker {
+            let close = lines[i + 1..]
+                .iter()
+                .take_while(|l| !is_heading(l))
+                .position(|l| {
+                    let l = l.trim().to_ascii_lowercase();
+                    if end_marker == "#+end:" {
+                        l.starts_with("#+end:")
+                    } else {
+                        l == end_marker
+                    }
+                });
+            if let Some(n) = close {
+                let end = i + 1 + n;
+                for line in &mut out[i..=end] {
+                    *line = "";
                 }
-                true
-            }
-            None => {
-                if let Some(rest) = t.strip_prefix("#+begin_") {
-                    self.0 = Some(rest.split_whitespace().next().unwrap_or("").to_string());
-                    true
-                } else if t.starts_with("#+begin:") {
-                    self.0 = Some(":".into());
-                    true
-                } else {
-                    false
-                }
+                i = end + 1;
+                continue;
             }
         }
+        i += 1;
     }
-}
-
-/// Lines outside blocks, so examples never count as content.
-fn outside_blocks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut blocks = Blocks::default();
-    lines.into_iter().filter(|l| !blocks.skip(l)).collect()
+    out
 }
 
 /// Workflow keywords from `#+TODO:` lines anywhere in the file, as Org reads them.
-fn keywords(body: &str) -> Keywords {
+/// In each sequence the words after `|` are done states; with no done word, the last
+/// word is the done state.
+fn keywords(lines: &[&str]) -> Keywords {
     let mut open = Vec::new();
     let mut done = Vec::new();
-    for line in outside_blocks(body.lines()) {
+    for line in lines {
         // Org allows indentation before in-buffer settings.
         let line = line.trim_start();
         let lower = line.to_ascii_lowercase();
@@ -93,22 +101,23 @@ fn keywords(body: &str) -> Keywords {
         else {
             continue;
         };
-        let mut after_bar = false;
-        let words: Vec<String> = rest
+        let words: Vec<&str> = rest
             .split_whitespace()
-            .map(|w| w.split('(').next().unwrap_or(w).to_string())
+            .map(|w| w.split('(').next().unwrap_or(w))
+            .filter(|w| !w.is_empty())
             .collect();
-        let has_bar = words.iter().any(|w| w == "|");
-        for (i, w) in words.iter().enumerate() {
-            if w == "|" {
-                after_bar = true;
-            } else if w.is_empty() {
-            } else if after_bar || (!has_bar && i + 1 == words.len()) {
-                done.push(w.clone());
-            } else {
-                open.push(w.clone());
-            }
+        let (mut before, after) = match words.iter().position(|w| *w == "|") {
+            Some(bar) => (words[..bar].to_vec(), words[bar + 1..].to_vec()),
+            None => (words.clone(), Vec::new()),
+        };
+        let mut seq_done = after;
+        if seq_done.is_empty()
+            && let Some(last) = before.pop()
+        {
+            seq_done.push(last);
         }
+        open.extend(before.into_iter().map(String::from));
+        done.extend(seq_done.into_iter().map(String::from));
     }
     if open.is_empty() && done.is_empty() {
         open.push("TODO".into());
@@ -117,92 +126,119 @@ fn keywords(body: &str) -> Keywords {
     Keywords { open, done }
 }
 
+/// True when `#+FILETAGS:` gives the whole file the `ARCHIVE` tag.
+fn file_archived(lines: &[&str]) -> bool {
+    lines.iter().any(|l| {
+        let l = l.trim_start();
+        l.to_ascii_lowercase().starts_with("#+filetags:")
+            && l["#+filetags:".len()..]
+                .split(|c: char| c == ':' || c.is_whitespace())
+                .any(|t| t == "ARCHIVE")
+    })
+}
+
 struct Heading<'a> {
     level: usize,
     keyword: Option<&'a str>,
     title: String,
     tags: Vec<String>,
+    /// `COMMENT` headings comment out their whole subtree.
+    comment: bool,
+}
+
+fn valid_tags(tail: &str) -> Option<Vec<String>> {
+    let inner = tail.strip_prefix(':')?.strip_suffix(':')?;
+    let tags: Vec<String> = inner.split(':').map(String::from).collect();
+    tags.iter()
+        .all(|t| {
+            !t.is_empty()
+                && t.chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '@' | '#' | '%'))
+        })
+        .then_some(tags)
 }
 
 fn heading<'a>(line: &'a str, kw: &Keywords) -> Option<Heading<'a>> {
-    let level = line.bytes().take_while(|&b| b == b'*').count();
-    if level == 0 || line.as_bytes().get(level) != Some(&b' ') {
+    if !is_heading(line) {
         return None;
     }
+    let level = line.bytes().take_while(|&b| b == b'*').count();
     let mut rest = line[level..].trim();
     let mut keyword = None;
-    let (first, after) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (first, after) = rest.split_once([' ', '\t']).unwrap_or((rest, ""));
     if kw.open.iter().chain(kw.done.iter()).any(|k| k == first) {
         keyword = Some(first);
         rest = after.trim();
     }
+    // Priority cookie, e.g. [#A].
+    if rest.len() >= 4 && rest.starts_with("[#") && rest.as_bytes().get(3) == Some(&b']') {
+        rest = rest[4..].trim_start();
+    }
+    let comment = rest == "COMMENT" || rest.starts_with("COMMENT ");
+    if comment {
+        rest = rest["COMMENT".len()..].trim_start();
+    }
     let mut title = rest.to_string();
     let mut tags = Vec::new();
-    if let Some(idx) = title.rfind(char::is_whitespace) {
-        let tail = title[idx..].trim();
-        if tail.len() > 2 && tail.starts_with(':') && tail.ends_with(':') {
-            tags = tail
-                .trim_matches(':')
-                .split(':')
-                .filter(|t| !t.is_empty())
-                .map(String::from)
-                .collect();
-            title.truncate(idx);
-        }
-    } else if title.len() > 2 && title.starts_with(':') && title.ends_with(':') {
-        tags = title
-            .trim_matches(':')
-            .split(':')
-            .map(String::from)
-            .collect();
-        title.clear();
+    let tail_start = title.rfind([' ', '\t']).map_or(0, |i| i + 1);
+    if let Some(found) = valid_tags(&title[tail_start..]) {
+        tags = found;
+        title.truncate(tail_start);
     }
-    let title = title
-        .trim_start_matches("[#A] ")
-        .trim_start_matches("[#B] ")
-        .trim_start_matches("[#C] ")
-        .trim()
-        .to_string();
     Some(Heading {
         level,
         keyword,
-        title,
+        title: title.trim().to_string(),
         tags,
+        comment,
     })
 }
 
+/// An Org timestamp: `[2026-12-09 Wed]`, `<2026-12-09 Wed 10:00>` or a bare date in brackets.
 fn date_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"[\[<](\d{4})-(\d{2})-(\d{2})").expect("date regex"))
+    R.get_or_init(|| {
+        Regex::new(r"[\[<]([0-9]{4})-([0-9]{2})-([0-9]{2})(?:[ \t][^\]>\n]*)?[\]>]")
+            .expect("date regex")
+    })
 }
 
+/// `[[target][description]]` or `[[target]]`; targets may escape brackets and
+/// descriptions may hold one level of balanced brackets.
 fn link_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"\[\[([^\]]+)\](?:\[([^\]]+)\])?\]").expect("link regex"))
+    R.get_or_init(|| {
+        Regex::new(r"\[\[((?:[^\]\\]|\\.)+)\](?:\[((?:[^\[\]]|\[[^\[\]]*\])+)\])?\]")
+            .expect("link regex")
+    })
 }
 
 /// Org links read as their description, or their target when there is none.
 fn plain(text: &str) -> String {
     link_re()
-        .replace_all(text, |c: &regex::Captures| {
-            c.get(2).or(c.get(1)).map_or("", |m| m.as_str()).to_string()
+        .replace_all(text, |c: &regex::Captures| match c.get(2) {
+            Some(desc) => desc.as_str().to_string(),
+            None => c[1].replace("\\[", "[").replace("\\]", "]"),
         })
         .into_owned()
 }
 
-/// The newest past date stamped on an entry, outside example blocks.
-/// Property and logbook drawers count: `:CREATED:` and state changes are real entry dates.
+/// The newest past date stamped on these lines. Property and logbook drawers count:
+/// `:CREATED:` and state changes are real entry dates.
 fn latest_date(lines: &[&str]) -> Option<DateTime<Local>> {
+    let today = Local::now().date_naive();
     let mut best: Option<NaiveDate> = None;
-    for line in outside_blocks(lines.iter().copied()) {
+    for line in lines {
         for c in date_re().captures_iter(line) {
-            let d =
-                NaiveDate::from_ymd_opt(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?);
-            if let Some(d) = d {
-                // Ignore future dates (scheduled/deadline): they do not say when it was written.
-                if d <= Local::now().date_naive() && best.is_none_or(|b| d > b) {
-                    best = Some(d);
-                }
+            let (Ok(y), Ok(m), Ok(d)) = (c[1].parse(), c[2].parse(), c[3].parse()) else {
+                continue;
+            };
+            // Ignore future dates (scheduled/deadline): they do not say when it was written.
+            if let Some(d) = NaiveDate::from_ymd_opt(y, m, d)
+                && d <= today
+                && best.is_none_or(|b| d > b)
+            {
+                best = Some(d);
             }
         }
     }
@@ -213,41 +249,129 @@ fn latest_date(lines: &[&str]) -> Option<DateTime<Local>> {
     })
 }
 
-/// Body text worth showing: no drawers, blocks, keywords lines, planning lines or bare timestamps.
-fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut in_drawer = false;
-    let mut blocks = Blocks::default();
-    for raw in body {
-        let line = raw.trim();
-        if blocks.skip(line) {
-            continue;
+/// The line with leading timestamps and ranges (`[a]--[b]`) removed.
+fn strip_stamps(line: &str) -> &str {
+    let mut rest = line.trim();
+    while let Some(m) = date_re().find(rest) {
+        if m.start() != 0 {
+            break;
         }
-        if in_drawer {
-            if line.eq_ignore_ascii_case(":end:") {
-                in_drawer = false;
+        rest = rest[m.end()..].trim_start();
+        rest = rest.strip_prefix("--").unwrap_or(rest).trim_start();
+    }
+    rest
+}
+
+/// Lines inside real drawers (`:NAME:` … `:END:` within the entry), to skip.
+fn drawer_mask(body: &[&str]) -> Vec<bool> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let opener = R.get_or_init(|| Regex::new(r"^:[A-Za-z0-9_-]+:$").expect("drawer regex"));
+    let mut hidden = vec![false; body.len()];
+    let mut i = 0;
+    while i < body.len() {
+        let t = body[i].trim();
+        if opener.is_match(t) && !t.eq_ignore_ascii_case(":end:") {
+            let close = body[i + 1..]
+                .iter()
+                .position(|l| l.trim().eq_ignore_ascii_case(":end:"));
+            if let Some(n) = close {
+                let end = i + 1 + n;
+                hidden[i..=end].fill(true);
+                i = end + 1;
+                continue;
             }
+        }
+        i += 1;
+    }
+    hidden
+}
+
+fn indent(raw: &str) -> usize {
+    raw.len() - raw.trim_start().len()
+}
+
+/// A plain-list item: `-`, `+` or (indented) `*` bullet, or a `1.` / `1)` / `a.` counter,
+/// then whitespace. Returns the text after the bullet.
+fn list_item(raw: &str) -> Option<&str> {
+    let line = raw.trim_start();
+    let bullet_len = match line.as_bytes().first()? {
+        b'-' | b'+' => 1,
+        b'*' if indent(raw) > 0 => 1,
+        _ => {
+            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+            let n = if digits > 0 {
+                digits
+            } else if line.as_bytes()[0].is_ascii_alphabetic() {
+                1
+            } else {
+                return None;
+            };
+            if !matches!(line.as_bytes().get(n), Some(b'.' | b')')) {
+                return None;
+            }
+            n + 1
+        }
+    };
+    let after = &line[bullet_len..];
+    if after.is_empty() {
+        return Some("");
+    }
+    after.starts_with([' ', '\t']).then(|| after.trim_start())
+}
+
+/// A checkbox item: list item, optional `[@N]` counter, then `[ ]`, `[-]`, `[X]` or `[x]`
+/// followed by whitespace or the end of the line. Returns the text and whether it is open.
+fn checkbox(raw: &str) -> Option<(&str, bool)> {
+    let mut rest = list_item(raw)?;
+    if rest.starts_with("[@")
+        && let Some(end) = rest.find(']')
+    {
+        rest = rest[end + 1..].trim_start();
+    }
+    for (mark, open) in [("[ ]", true), ("[-]", true), ("[X]", false), ("[x]", false)] {
+        if let Some(text) = rest.strip_prefix(mark)
+            && (text.is_empty() || text.starts_with([' ', '\t']))
+        {
+            return Some((text.trim(), open));
+        }
+    }
+    None
+}
+
+/// Body text worth showing: no drawers, keyword lines, planning lines, timestamps, or
+/// checkbox and idea items (with their continuation lines), which are ideas of their own.
+fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
+    let hidden = drawer_mask(body);
+    let mut out = Vec::new();
+    let mut item_indent: Option<usize> = None;
+    for (raw, hide) in body.iter().zip(hidden) {
+        let line = raw.trim();
+        if hide || line.is_empty() {
+            item_indent = None;
             continue;
         }
-        if line.len() > 2 && line.starts_with(':') && line.ends_with(':') && !line.contains(' ') {
-            in_drawer = true;
+        if let Some(n) = item_indent {
+            if indent(raw) > n && list_item(raw).is_none() {
+                continue;
+            }
+            item_indent = None;
+        }
+        if checkbox(raw).is_some() || ideas::starts_like_idea(line) {
+            item_indent = Some(indent(raw));
             continue;
         }
-        if line.is_empty()
-            || line.starts_with("#+")
+        if line.starts_with("#+")
             || line.starts_with("# ")
-            || checkbox(line).is_some()
-            || ideas::starts_like_idea(line)
             || ["SCHEDULED:", "DEADLINE:", "CLOSED:"]
                 .iter()
                 .any(|p| line.starts_with(p))
-            || date_re()
-                .find(line)
-                .is_some_and(|m| m.start() == 0 && line.len() <= 24)
         {
             continue;
         }
-        out.push(line);
+        let text = strip_stamps(line);
+        if !text.is_empty() {
+            out.push(text);
+        }
     }
     out
 }
@@ -255,7 +379,7 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
 fn snippet(parts: &[String], body: &[&str], max: usize) -> String {
     let mut text = plain(&parts.join(" "));
     for line in body {
-        if text.len() >= max {
+        if text.chars().count() >= max {
             break;
         }
         text.push(' ');
@@ -264,12 +388,20 @@ fn snippet(parts: &[String], body: &[&str], max: usize) -> String {
     util::cut(&text, max)
 }
 
+/// `(under "parent")`, naming the nearest titled heading above, as the markdown
+/// source does. A longer path would add shared words that make ranking merge
+/// different tasks under the same branch.
 fn context(path: &[String]) -> String {
-    if path.is_empty() {
-        String::new()
-    } else {
-        format!("(under \"{}\") ", path.join(" / "))
+    match path.iter().rev().find(|p| !p.is_empty()) {
+        Some(parent) => format!("(under \"{parent}\") "),
+        None => String::new(),
     }
+}
+
+/// The text after an idea marker such as `TODO:` or `Next -`.
+fn label_text(line: &str) -> &str {
+    line.find([':', '-', '–'])
+        .map_or("", |i| line[i..].trim_start_matches([':', '-', '–']).trim())
 }
 
 pub fn parse(
@@ -279,18 +411,19 @@ pub fn parse(
     file_when: DateTime<Local>,
     note_days: u32,
 ) -> Vec<Item> {
-    let kw = keywords(body);
-    let lines: Vec<&str> = body.lines().collect();
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+    let raw_lines: Vec<&str> = body.lines().collect();
+    // Block contents are blanked once here, so no later step sees examples.
+    let lines = mask_blocks(&raw_lines);
+    let kw = keywords(&lines);
     let mut out = Vec::new();
-
-    // Split into entries: (start line, heading or None for the preamble, body lines).
-    let mut starts: Vec<usize> = Vec::new();
-    let mut blocks = Blocks::default();
-    for (i, l) in lines.iter().enumerate() {
-        if !blocks.skip(l) && heading(l, &kw).is_some() {
-            starts.push(i);
-        }
+    if file_archived(&lines) {
+        return out;
     }
+
+    let mut starts: Vec<usize> = (0..lines.len())
+        .filter(|&i| heading(lines[i], &kw).is_some())
+        .collect();
     let preamble_end = starts.first().copied().unwrap_or(lines.len());
     starts.push(lines.len());
 
@@ -312,13 +445,13 @@ pub fn parse(
     {
         let pre = &lines[..preamble_end];
         let title = pre.iter().find_map(|l| {
-            let lower = l.to_ascii_lowercase();
-            lower
+            let l = l.trim_start();
+            l.to_ascii_lowercase()
                 .starts_with("#+title:")
                 .then(|| l["#+title:".len()..].trim().to_string())
         });
         let text = prose(pre);
-        let chars: usize = text.iter().map(|l| l.len()).sum();
+        let chars: usize = text.iter().map(|l| l.chars().count()).sum();
         let when = latest_date(pre).unwrap_or(file_when);
         if chars >= 60 && note_ok(when) {
             let head = title.unwrap_or_default();
@@ -326,12 +459,10 @@ pub fn parse(
             let weight = 0.75 + 0.5 * ideas::marker_weight(&snip);
             push(&mut out, 0, snip, when, weight);
         }
-        checkbox_lines(&lines[..preamble_end], 0, &[], file_when, |n, t, w, wt| {
-            push(&mut out, n, t, w, wt)
-        });
+        checkbox_lines(pre, 0, &[], when, |n, t, w, wt| push(&mut out, n, t, w, wt));
     }
 
-    // Ancestors: (level, title, closed-or-archived).
+    // Ancestors: (level, title, done, archived or commented out).
     let mut stack: Vec<(usize, String, bool)> = Vec::new();
     for pair in starts.windows(2) {
         let (start, end) = (pair[0], pair[1]);
@@ -343,7 +474,7 @@ pub fn parse(
         }
         let done = h.keyword.is_some_and(|k| kw.done.iter().any(|d| d == k));
         let archived = h.tags.iter().any(|t| t == "ARCHIVE");
-        let dead = done || archived || stack.iter().any(|(_, _, d)| *d);
+        let dead = done || archived || h.comment || stack.iter().any(|(_, _, d)| *d);
         let path: Vec<String> = stack.iter().map(|(_, t, _)| t.clone()).collect();
         stack.push((h.level, h.title.clone(), dead));
         if dead {
@@ -359,21 +490,22 @@ pub fn parse(
             format!(" :{}:", h.tags.join(":"))
         };
 
-        // A very short title says too little on its own; its body tasks still count.
-        let titled = h.title.len() >= 4;
         match h.keyword {
-            _ if !titled => {}
-            Some(k) if !NOTE_KEYWORDS.contains(&k) => {
-                let weight = match k {
-                    "WAIT" | "WAITING" => 2.0,
-                    _ => 3.0,
-                };
-                let head = format!("{}{k}: {}{tags}", context(&path), h.title);
-                push(&mut out, start, snippet(&[head], &text, 500), when, weight);
+            Some(k) if !NOTE_KEYWORDS.iter().any(|n| n.eq_ignore_ascii_case(k)) => {
+                // A short title can still carry a task when the body explains it;
+                // the ranker drops what stays too short.
+                if !h.title.is_empty() || !text.is_empty() {
+                    let waiting = ["WAIT", "WAITING"]
+                        .iter()
+                        .any(|w| w.eq_ignore_ascii_case(k));
+                    let weight = if waiting { 2.0 } else { 3.0 };
+                    let head = format!("{}{k}: {}{tags}", context(&path), h.title);
+                    push(&mut out, start, snippet(&[head], &text, 500), when, weight);
+                }
             }
             _ => {
-                let chars: usize = text.iter().map(|l| l.len()).sum();
-                if chars >= 40 && note_ok(when) {
+                let chars: usize = text.iter().map(|l| l.chars().count()).sum();
+                if h.title.chars().count() >= 4 && chars >= 40 && note_ok(when) {
                     let head = format!("{}{}{tags}", context(&path), h.title);
                     let snip = snippet(&[head], &text, 500);
                     let weight = 0.75 + 0.5 * ideas::marker_weight(&snip);
@@ -390,7 +522,8 @@ pub fn parse(
     out
 }
 
-/// Unchecked boxes and `Idea:` / `TODO:` lines inside an entry's body.
+/// Open checkbox items (with up to two continuation lines) and `Idea:` / `TODO:` lines
+/// in an entry's body, each dated by its own timestamp when it has one.
 fn checkbox_lines(
     body: &[&str],
     offset: usize,
@@ -398,39 +531,46 @@ fn checkbox_lines(
     when: DateTime<Local>,
     mut push: impl FnMut(usize, String, DateTime<Local>, f64),
 ) {
-    let mut blocks = Blocks::default();
-    let mut in_drawer = false;
+    let hidden = drawer_mask(body);
     for (i, raw) in body.iter().enumerate() {
+        if hidden[i] {
+            continue;
+        }
         let line = raw.trim();
-        if blocks.skip(line) {
-            continue;
-        }
-        if in_drawer {
-            in_drawer = !line.eq_ignore_ascii_case(":end:");
-            continue;
-        }
-        if line.len() > 2 && line.starts_with(':') && line.ends_with(':') && !line.contains(' ') {
-            in_drawer = true;
-            continue;
-        }
-        let unchecked = checkbox(line).and_then(|(text, open)| open.then_some(text));
-        let (text, weight) = match unchecked {
-            Some(rest) if rest.len() >= 8 => (rest, 3.0),
+        let (text, weight) = match checkbox(raw) {
+            Some((rest, true)) if rest.chars().count() >= 8 => (rest, 3.0),
             Some(_) => continue,
-            None if ideas::starts_like_idea(line) => (line, 2.5),
+            // A bare label such as `Next steps:` is not an idea by itself.
+            None if ideas::starts_like_idea(line) && label_text(line).chars().count() >= 8 => {
+                (line, 2.5)
+            }
             None => continue,
         };
-        push(
-            offset + i,
-            util::cut(&plain(&format!("{}{}", context(path), text)), 500),
-            when,
-            weight,
-        );
+        let more: Vec<&str> = body[i + 1..]
+            .iter()
+            .zip(&hidden[i + 1..])
+            .take_while(|(l, h)| {
+                !**h && !l.trim().is_empty() && indent(l) > indent(raw) && list_item(l).is_none()
+            })
+            .map(|(l, _)| l.trim())
+            .take(2)
+            .collect();
+        let mut own = vec![*raw];
+        own.extend(&more);
+        let item_when = latest_date(&own).unwrap_or(when);
+        let mut full = format!("{}{}", context(path), text);
+        for m in more {
+            full.push(' ');
+            full.push_str(m);
+        }
+        push(offset + i, util::cut(&plain(&full), 500), item_when, weight);
     }
 }
 
+/// Org folders, plus files listed by name in `sources.org`.
 fn org_dirs(cfg: &Config) -> Vec<PathBuf> {
-    let list = if cfg.sources.org.is_empty() {
+    let explicit = !cfg.sources.org.is_empty();
+    let list = if !explicit {
         let mut v: Vec<String> = cfg.sources.markdown.clone();
         if v.is_empty() {
             v = ["~/org", "~/Org", "~/Documents/org", "~/notes", "~/Notes"]
@@ -443,63 +583,103 @@ fn org_dirs(cfg: &Config) -> Vec<PathBuf> {
         cfg.sources.org.clone()
     };
     let mut dirs: Vec<PathBuf> = list.iter().map(|d| util::expand(d)).collect();
-    dirs.retain(|d| d.exists());
+    dirs.retain(|d| d.is_dir() || (explicit && d.is_file()));
     dirs.sort();
     dirs.dedup();
     dirs
 }
 
+/// Org's archive file names: `archive.org` and `<name>_archive.org`
+/// (`.org_archive` files are never read, as only `.org` files are).
 fn is_archive(p: &Path) -> bool {
-    p.file_stem()
-        .is_some_and(|s| s.to_string_lossy().to_lowercase().contains("archive"))
+    p.file_stem().is_some_and(|s| {
+        let s = s.to_string_lossy().to_lowercase();
+        s == "archive" || s.ends_with("_archive")
+    })
 }
 
-/// Every `.org` file under the org folders (a folder may also be a single file).
+/// Every regular `.org` file under the org folders (a folder may also be a single file).
 pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
     let mut files = Vec::new();
+    // Folders reached through several symlinks are walked once.
+    let mut visited: HashSet<PathBuf> = HashSet::new();
     for dir in org_dirs(cfg) {
         if dir.is_file() {
             files.push(dir);
             continue;
         }
         for entry in WalkDir::new(&dir)
-            .max_depth(8)
+            .max_depth(MAX_DEPTH)
             .follow_links(true)
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
-                !(name.starts_with('.') && e.depth() > 0)
-                    && name != "node_modules"
-                    && name != "target"
+                let archive_dir = e.depth() > 0
+                    && e.file_type().is_dir()
+                    && ["archive", "archives"]
+                        .iter()
+                        .any(|a| name.eq_ignore_ascii_case(a));
+                if (name.starts_with('.') && e.depth() > 0)
+                    || name == "node_modules"
+                    || name == "target"
+                    || archive_dir
+                {
+                    return false;
+                }
+                !e.file_type().is_dir()
+                    || visited
+                        .insert(std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path().into()))
             })
             .flatten()
         {
             let p = entry.path();
             // No file-age cutoff: open tasks stay open however old the file is.
             // Old notes are left out by their own dates in `parse`.
-            if p.extension().is_some_and(|e| e == "org") && !is_archive(p) {
+            if entry.file_type().is_file()
+                && p.extension().is_some_and(|e| e == "org")
+                && !is_archive(p)
+            {
                 files.push(p.to_path_buf());
             }
         }
     }
     files.sort();
-    // The same file reached through a symlinked folder is read once.
-    let mut seen = std::collections::HashSet::new();
+    // The same file reached through a symlink is read once.
+    let mut seen = HashSet::new();
     files.retain(|f| seen.insert(std::fs::canonicalize(f).unwrap_or_else(|_| f.clone())));
     let mut items = Vec::new();
+    let mut read = 0;
     for path in &files {
-        let Some(body) = util::read_text(path, 4 * 1024 * 1024) else {
+        let Some(body) = util::read_text(path, MAX_BYTES) else {
             continue;
         };
+        read += 1;
         let when = util::mtime(path).unwrap_or_else(Local::now);
         items.extend(parse(&body, "org", &util::tilde(path), when, cfg.days()));
     }
-    (items, files.len())
+    // Ranking compares every pair of items: keep the strongest ones from huge trees.
+    if items.len() > MAX_ITEMS {
+        items.sort_by(|a, b| ideas::base_score(b).total_cmp(&ideas::base_score(a)));
+        items.truncate(MAX_ITEMS);
+    }
+    (items, read)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A date `n` days back, so stamps stay recent whenever the tests run.
+    fn ago(n: i64) -> String {
+        (Local::now() - chrono::Duration::days(n))
+            .format("%Y-%m-%d")
+            .to_string()
+    }
+
+    /// Fill `{D1}` (yesterday) and `{D9}` (nine days ago) into a fixture.
+    fn dated(s: &str) -> String {
+        s.replace("{D1}", &ago(1)).replace("{D9}", &ago(9))
+    }
 
     const GTD: &str = "#+TODO: INBOX(i) NEXT(n) WAIT(w) LATER(l) SOMEDAY(s) REF(r) ACTIVE(a) | DONE(d) ARCH(x) TRASH(t) CANCELLED(c)
 * Inbox
@@ -511,7 +691,7 @@ mod tests {
 :ID: 1
 :END:
 Asked for a review
-[2026-12-09 Wed]
+[{D1} Wed]
 ** DONE Ship the old thing that is finished
 * Someday
 ** SOMEDAY Build a menu bar app for agent budgets :@computer:
@@ -524,10 +704,10 @@ Sync service publishes versions; clients poll every minute and cache locally.
 
     #[test]
     fn custom_keywords_and_states() {
-        let kw = keywords(GTD);
+        let kw = keywords(&GTD.lines().collect::<Vec<_>>());
         assert!(kw.open.contains(&"SOMEDAY".to_string()));
         assert!(kw.done.contains(&"TRASH".to_string()));
-        let items = parse(GTD, "org", "gtd.org", Local::now(), 21);
+        let items = parse(&dated(GTD), "org", "gtd.org", Local::now(), 21);
         let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
         assert!(
             texts
@@ -549,7 +729,7 @@ Sync service publishes versions; clients poll every minute and cache locally.
             .unwrap();
         assert!(reference.weight < 3.0);
         let inbox = items.iter().find(|i| i.text.contains("INBOX")).unwrap();
-        assert_eq!(inbox.when.date_naive().to_string(), "2026-12-09");
+        assert_eq!(inbox.when.date_naive().to_string(), ago(1));
         assert_eq!(inbox.location, "gtd.org:6");
     }
 
@@ -602,7 +782,7 @@ Enough prose in this old design note to pass the length check easily.
 Idea: internal historical task only
 :END:
 #+begin_src org
-* TODO Example task that must not become an idea
+,* TODO Example task that must not become an idea
 #+end_src
 ";
         let items = parse(body, "org", "e.org", Local::now(), 21);
@@ -625,12 +805,13 @@ Idea: internal historical task only
 * Old design [2020-01-01 Wed]
 Enough prose in this old design note to pass the length check easily.
 #+begin_example
-[2026-12-09 Wed]
+[{D1} Wed]
 #+end_example
 * Notes
 Some notes text here that is long enough to be a note snippet.
   * [ ] Improve keyboard navigation in all menus and dialogs
 ";
+        let body = &dated(body);
         let items = parse(body, "org", "b.org", Local::now(), 21);
         let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
         assert_eq!(
@@ -685,6 +866,98 @@ Some notes text here that is long enough to be a note snippet.
                 "(under \"Examples\") Real follow-up after the examples"
             ]
         );
+    }
+
+    fn texts(body: &str) -> Vec<String> {
+        parse(body, "org", "t.org", Local::now(), 21)
+            .into_iter()
+            .map(|i| i.text)
+            .collect()
+    }
+
+    #[test]
+    fn commented_subtrees_are_skipped() {
+        let body = "* COMMENT Paused experiments\n** TODO Launch the deprecated checkout\n* TODO [#A] COMMENT Also commented out task\n* TODO Real open task here\n";
+        assert_eq!(texts(body), ["TODO: Real open task here"]);
+    }
+
+    #[test]
+    fn list_item_syntax_and_continuations() {
+        let body = "* Tasks\n1. [ ] Regenerate the icons\n-   [ ] Publish the manual\n- [ ]without separator is not a box\n- [@3] [ ] Counter set box item\n- [X] Finish migration\n  Remove the v1 billing service and switch workers to v2.\n- [ ] Write the release notes\n  covering the billing switch\n";
+        assert_eq!(
+            texts(body),
+            [
+                "(under \"Tasks\") Regenerate the icons",
+                "(under \"Tasks\") Publish the manual",
+                "(under \"Tasks\") Counter set box item",
+                "(under \"Tasks\") Write the release notes covering the billing switch",
+            ]
+        );
+    }
+
+    #[test]
+    fn unclosed_block_hides_nothing_and_bom_is_ignored() {
+        let body = "\u{feff}#+TODO: NEXT | FINISHED\n* Examples\n#+begin_src text\nnot closed\n* NEXT Rebuild the dependency index\n* FINISHED Retired collector\n** TODO Child of finished\n";
+        assert_eq!(texts(body), ["NEXT: Rebuild the dependency index"]);
+    }
+
+    #[test]
+    fn timestamps_drawers_tags_and_keyword_fallback() {
+        let body = "#+TODO: TODO VERIFY |\n* VERIFY Completed deployment\n** TODO Open child of a done one\n* Design :ARCHIVE:bad-tag:\n** TODO Child of a heading with an invalid tag list\n* Release log\n[{D1} Wed] Shipped the importer to staging and tested it.\n[2020-01-01 Wed]--[2020-01-02 Thu]\n:label:extra:\n- [ ] Run this legitimate deployment\n* TODO CI\nAdd a pipeline that builds the release for each architecture.\n* TODO Read [[file:report\\[1\\].pdf][the audit report]] and [[design][phase [2] spec]]\n";
+        let body = &dated(body);
+        assert_eq!(
+            texts(body),
+            [
+                "(under \"Design :ARCHIVE:bad-tag:\") TODO: Child of a heading with an invalid tag list",
+                "Release log Shipped the importer to staging and tested it. :label:extra:",
+                "(under \"Release log\") Run this legitimate deployment",
+                "TODO: CI Add a pipeline that builds the release for each architecture.",
+                "TODO: Read the audit report and phase [2] spec",
+            ]
+        );
+    }
+
+    #[test]
+    fn dates_come_from_real_stamps_and_items() {
+        let body = "* A fresh note that links to an old design page\nSee [[2020-01-01-design][the original design]] for the background of this.\n* Checklist\n[{D9} Tue]\n- [ ] First box written on the ninth [{D1} Wed]\n- [ ] Second box without its own stamp\n";
+        let body = &dated(body);
+        let items = parse(body, "org", "d.org", Local::now(), 3650);
+        assert!(items[0].text.contains("original design"));
+        let first = items.iter().find(|i| i.text.contains("First box")).unwrap();
+        let second = items
+            .iter()
+            .find(|i| i.text.contains("Second box"))
+            .unwrap();
+        assert_eq!(first.when.date_naive().to_string(), ago(1));
+        // No stamp of its own: the section's newest stamp.
+        assert_eq!(second.when.date_naive().to_string(), ago(1));
+    }
+
+    #[test]
+    fn filetags_archive_labels_and_keyword_case() {
+        assert!(
+            texts("#+FILETAGS: :work:ARCHIVE:\n* TODO Old archived task from long ago\n")
+                .is_empty()
+        );
+        let body = "#+TODO: Todo Wait Ref | Done\n* Architecture\nNext steps:\n- [ ] Benchmark the parser on large vaults\n* Wait Hear back from the vendor about pricing\n* Ref Vendor contact details and support plan\n";
+        let items = parse(body, "org", "c.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "(under \"Architecture\") Benchmark the parser on large vaults",
+                "Wait: Hear back from the vendor about pricing",
+            ]
+        );
+        assert_eq!(items[1].weight, 2.0);
+    }
+
+    #[test]
+    fn archive_file_names() {
+        assert!(is_archive(Path::new("a/archive.org")));
+        assert!(is_archive(Path::new("a/todo_archive.org")));
+        assert!(!is_archive(Path::new("a/unarchived.org")));
+        assert!(!is_archive(Path::new("a/archive-migration.org")));
     }
 
     #[test]

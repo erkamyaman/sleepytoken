@@ -122,6 +122,11 @@ fn recency(when: DateTime<Local>) -> f64 {
     (0.5f64).powf(age / 14.0).max(0.15)
 }
 
+/// An item's score before merging: its weight, faded by age.
+pub fn base_score(item: &Item) -> f64 {
+    item.weight * recency(item.when)
+}
+
 pub fn rank(items: Vec<Item>, limit: usize) -> Vec<Candidate> {
     let mut groups: Vec<(HashSet<String>, Candidate)> = Vec::new();
     for item in items {
@@ -130,7 +135,7 @@ pub fn rank(items: Vec<Item>, limit: usize) -> Vec<Candidate> {
             continue;
         }
         let set = words(&text);
-        let base = item.weight * recency(item.when);
+        let base = base_score(&item);
         if let Some((_, c)) = groups.iter_mut().find(|(w, _)| similar(w, &set)) {
             c.mentions += 1;
             c.score += base * 0.6 + 0.75;
