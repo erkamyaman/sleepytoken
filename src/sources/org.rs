@@ -36,21 +36,47 @@ fn checkbox(line: &str) -> Option<(&str, bool)> {
     None
 }
 
-/// Lines outside `#+begin_…` / `#+end_…` blocks, so examples never count as content.
-fn outside_blocks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut in_block = false;
-    let mut out = Vec::new();
-    for line in lines {
-        let lower = line.trim().to_ascii_lowercase();
-        if lower.starts_with("#+begin") {
-            in_block = true;
-        } else if lower.starts_with("#+end") {
-            in_block = false;
-        } else if !in_block {
-            out.push(line);
+/// Tracks `#+begin_NAME` … `#+end_NAME` blocks (and `#+begin:` … `#+end:` dynamic
+/// blocks). Only the end marker matching the open block closes it, so other
+/// `#+end_…` lines inside literal content stay content.
+#[derive(Default)]
+struct Blocks(Option<String>);
+
+impl Blocks {
+    /// True when the line is a block delimiter or inside a block.
+    fn skip(&mut self, line: &str) -> bool {
+        let t = line.trim().to_ascii_lowercase();
+        match &self.0 {
+            Some(name) => {
+                let closes = if name == ":" {
+                    t.starts_with("#+end:")
+                } else {
+                    t.strip_prefix("#+end_").is_some_and(|r| r.trim() == name)
+                };
+                if closes {
+                    self.0 = None;
+                }
+                true
+            }
+            None => {
+                if let Some(rest) = t.strip_prefix("#+begin_") {
+                    self.0 = Some(rest.split_whitespace().next().unwrap_or("").to_string());
+                    true
+                } else if t.starts_with("#+begin:") {
+                    self.0 = Some(":".into());
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
-    out
+}
+
+/// Lines outside blocks, so examples never count as content.
+fn outside_blocks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut blocks = Blocks::default();
+    lines.into_iter().filter(|l| !blocks.skip(l)).collect()
 }
 
 /// Workflow keywords from `#+TODO:` lines anywhere in the file, as Org reads them.
@@ -58,6 +84,8 @@ fn keywords(body: &str) -> Keywords {
     let mut open = Vec::new();
     let mut done = Vec::new();
     for line in outside_blocks(body.lines()) {
+        // Org allows indentation before in-buffer settings.
+        let line = line.trim_start();
         let lower = line.to_ascii_lowercase();
         let Some(rest) = ["#+todo:", "#+seq_todo:", "#+typ_todo:"]
             .iter()
@@ -189,18 +217,10 @@ fn latest_date(lines: &[&str]) -> Option<DateTime<Local>> {
 fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut in_drawer = false;
-    let mut in_block = false;
+    let mut blocks = Blocks::default();
     for raw in body {
         let line = raw.trim();
-        let lower = line.to_ascii_lowercase();
-        if in_block {
-            if lower.starts_with("#+end") {
-                in_block = false;
-            }
-            continue;
-        }
-        if lower.starts_with("#+begin") {
-            in_block = true;
+        if blocks.skip(line) {
             continue;
         }
         if in_drawer {
@@ -265,14 +285,9 @@ pub fn parse(
 
     // Split into entries: (start line, heading or None for the preamble, body lines).
     let mut starts: Vec<usize> = Vec::new();
-    let mut in_block = false;
+    let mut blocks = Blocks::default();
     for (i, l) in lines.iter().enumerate() {
-        let lower = l.trim().to_ascii_lowercase();
-        if lower.starts_with("#+begin") {
-            in_block = true;
-        } else if lower.starts_with("#+end") {
-            in_block = false;
-        } else if !in_block && heading(l, &kw).is_some() {
+        if !blocks.skip(l) && heading(l, &kw).is_some() {
             starts.push(i);
         }
     }
@@ -383,18 +398,11 @@ fn checkbox_lines(
     when: DateTime<Local>,
     mut push: impl FnMut(usize, String, DateTime<Local>, f64),
 ) {
-    let mut in_block = false;
+    let mut blocks = Blocks::default();
     let mut in_drawer = false;
     for (i, raw) in body.iter().enumerate() {
         let line = raw.trim();
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("#+begin") {
-            in_block = true;
-        } else if lower.starts_with("#+end") {
-            in_block = false;
-            continue;
-        }
-        if in_block {
+        if blocks.skip(line) {
             continue;
         }
         if in_drawer {
@@ -648,6 +656,33 @@ Some notes text here that is long enough to be a note snippet.
             [
                 "Useful references * A detailed reference about keyboard navigation in menus",
                 "(under \"Useful references\") Half-done checkbox about the settings dialog layout"
+            ]
+        );
+    }
+
+    #[test]
+    fn blocks_close_only_on_their_own_end_and_settings_may_be_indented() {
+        let body = "  #+TODO: NEXT | FINISHED
+* FINISHED Completed project
+- [ ] Box under a finished project stays out
+* NEXT Implement keyboard navigation
+* Examples
+#+begin_src text
+#+end_example
+- [ ] Example task must stay hidden
+#+end_src
+#+BEGIN: clocktable :scope file
+- [ ] Generated table line must stay hidden
+#+END:
+- [ ] Real follow-up after the examples
+";
+        let items = parse(body, "org", "k.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "NEXT: Implement keyboard navigation",
+                "(under \"Examples\") Real follow-up after the examples"
             ]
         );
     }
