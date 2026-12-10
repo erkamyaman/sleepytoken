@@ -24,7 +24,7 @@ pub enum Outcome {
     Ok,
     Limit(Option<DateTime<Local>>),
     Failed(String),
-    Timeout,
+    Timeout(DateTime<Local>),
 }
 
 pub fn invoke(
@@ -69,6 +69,7 @@ pub fn invoke(
         Err(e) => return Outcome::Failed(format!("could not start {bin}: {e}")),
     };
     let mut last_tick = std::time::Instant::now();
+    let mut timed_out_at = None;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break Some(status),
@@ -80,6 +81,7 @@ pub fn invoke(
                 }
             }
             _ => {
+                timed_out_at = Some(Local::now());
                 stop(&mut child);
                 break None;
             }
@@ -89,7 +91,7 @@ pub fn invoke(
     let written = end_len.saturating_sub(start_len);
     let tail = util::read_tail(log, written.min(8192));
     let Some(status) = status else {
-        return Outcome::Timeout;
+        return Outcome::Timeout(timed_out_at.unwrap_or_else(Local::now));
     };
     let exit = if status.success() {
         limits::ExitStatus::Ok
