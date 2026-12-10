@@ -22,10 +22,28 @@ struct Keywords {
     done: Vec<String>,
 }
 
+/// Lines outside `#+begin_…` / `#+end_…` blocks, so examples never count as content.
+fn outside_blocks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut in_block = false;
+    let mut out = Vec::new();
+    for line in lines {
+        let lower = line.trim().to_ascii_lowercase();
+        if lower.starts_with("#+begin") {
+            in_block = true;
+        } else if lower.starts_with("#+end") {
+            in_block = false;
+        } else if !in_block {
+            out.push(line);
+        }
+    }
+    out
+}
+
+/// Workflow keywords from `#+TODO:` lines anywhere in the file, as Org reads them.
 fn keywords(body: &str) -> Keywords {
     let mut open = Vec::new();
     let mut done = Vec::new();
-    for line in body.lines().take_while(|l| !l.starts_with('*')) {
+    for line in outside_blocks(body.lines()) {
         let lower = line.to_ascii_lowercase();
         let Some(rest) = ["#+todo:", "#+seq_todo:", "#+typ_todo:"]
             .iter()
@@ -130,9 +148,11 @@ fn plain(text: &str) -> String {
         .into_owned()
 }
 
+/// The newest past date stamped on an entry, outside example blocks.
+/// Property and logbook drawers count: `:CREATED:` and state changes are real entry dates.
 fn latest_date(lines: &[&str]) -> Option<DateTime<Local>> {
     let mut best: Option<NaiveDate> = None;
-    for line in lines {
+    for line in outside_blocks(lines.iter().copied()) {
         for c in date_re().captures_iter(line) {
             let d =
                 NaiveDate::from_ymd_opt(c[1].parse().ok()?, c[2].parse().ok()?, c[3].parse().ok()?);
@@ -182,7 +202,7 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
         if line.is_empty()
             || line.starts_with("#+")
             || line.starts_with("# ")
-            || ["- [", "+ ["].iter().any(|p| line.starts_with(p))
+            || ["- [", "+ [", "* ["].iter().any(|p| line.starts_with(p))
             || ideas::starts_like_idea(line)
             || ["SCHEDULED:", "DEADLINE:", "CLOSED:"]
                 .iter()
@@ -573,6 +593,33 @@ Idea: internal historical task only
             [
                 "TODO: Review design draft",
                 "(under \"UI\") Improve keyboard navigation in all menus"
+            ]
+        );
+    }
+
+    #[test]
+    fn blocks_do_not_set_keywords_or_dates() {
+        let body = "#+begin_src org
+#+TODO: NEXT | FINISHED
+#+end_src
+* TODO Implement keyboard navigation
+* Old design [2020-01-01 Wed]
+Enough prose in this old design note to pass the length check easily.
+#+begin_example
+[2026-12-09 Wed]
+#+end_example
+* Notes
+Some notes text here that is long enough to be a note snippet.
+  * [ ] Improve keyboard navigation in all menus and dialogs
+";
+        let items = parse(body, "org", "b.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "TODO: Implement keyboard navigation",
+                "Notes Some notes text here that is long enough to be a note snippet.",
+                "(under \"Notes\") Improve keyboard navigation in all menus and dialogs"
             ]
         );
     }
