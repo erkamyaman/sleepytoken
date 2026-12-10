@@ -68,6 +68,7 @@ command = ["sh", "{steady}", "{{prompt}}"]
 fn sleepytoken(root: &Path, config: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sleepytoken"));
     cmd.env("SLEEPYTOKEN_HOME", root.join("state"))
+        .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("NO_COLOR", "1")
         .arg("--config")
         .arg(config);

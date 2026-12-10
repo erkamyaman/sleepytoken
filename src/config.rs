@@ -18,6 +18,7 @@ pub struct Config {
     pub run_minutes: Option<u64>,
     pub retry_minutes: Option<u64>,
     pub save_at_percent: Option<f64>,
+    pub notify_url: Option<String>,
     pub sources: Sources,
     pub agents: BTreeMap<String, AgentOverride>,
 }
@@ -86,6 +87,7 @@ mod tests {
             r#"
 wake = "07:30"
 max_tasks = 4
+notify_url = "https://ntfy.sh/my-sleepytoken"
 [sources]
 only = ["markdown"]
 markdown = ["~/notes"]
@@ -98,6 +100,10 @@ limit_patterns = ["out of juice"]
         )
         .unwrap();
         assert_eq!(cfg.wake.as_deref(), Some("07:30"));
+        assert_eq!(
+            cfg.notify_url.as_deref(),
+            Some("https://ntfy.sh/my-sleepytoken")
+        );
         assert!(cfg.source_on("markdown"));
         assert!(!cfg.source_on("claude"));
         assert_eq!(cfg.agents["claude"].enabled, Some(false));
