@@ -22,6 +22,20 @@ struct Keywords {
     done: Vec<String>,
 }
 
+/// A plain-list checkbox item: `-`, `+` or `*` bullet, then `[ ]`, `[X]`, `[x]` or `[-]`.
+/// Returns the rest of the line and whether the box is still open.
+fn checkbox(line: &str) -> Option<(&str, bool)> {
+    let rest = ["- ", "+ ", "* "]
+        .iter()
+        .find_map(|b| line.strip_prefix(b))?;
+    for (mark, open) in [("[ ]", true), ("[-]", true), ("[X]", false), ("[x]", false)] {
+        if let Some(text) = rest.strip_prefix(mark) {
+            return Some((text.trim(), open));
+        }
+    }
+    None
+}
+
 /// Lines outside `#+begin_…` / `#+end_…` blocks, so examples never count as content.
 fn outside_blocks<'a>(lines: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
     let mut in_block = false;
@@ -202,7 +216,7 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
         if line.is_empty()
             || line.starts_with("#+")
             || line.starts_with("# ")
-            || ["- [", "+ [", "* ["].iter().any(|p| line.starts_with(p))
+            || checkbox(line).is_some()
             || ideas::starts_like_idea(line)
             || ["SCHEDULED:", "DEADLINE:", "CLOSED:"]
                 .iter()
@@ -391,10 +405,7 @@ fn checkbox_lines(
             in_drawer = true;
             continue;
         }
-        let unchecked = ["- [ ]", "+ [ ]", "* [ ]"]
-            .iter()
-            .find_map(|p| line.strip_prefix(p))
-            .map(str::trim);
+        let unchecked = checkbox(line).and_then(|(text, open)| open.then_some(text));
         let (text, weight) = match unchecked {
             Some(rest) if rest.len() >= 8 => (rest, 3.0),
             Some(_) => continue,
@@ -620,6 +631,23 @@ Some notes text here that is long enough to be a note snippet.
                 "TODO: Implement keyboard navigation",
                 "Notes Some notes text here that is long enough to be a note snippet.",
                 "(under \"Notes\") Improve keyboard navigation in all menus and dialogs"
+            ]
+        );
+    }
+
+    #[test]
+    fn link_bullets_stay_in_notes() {
+        let body = "* Useful references
+  * [[https://example.org][A detailed reference about keyboard navigation in menus]]
+  - [-] Half-done checkbox about the settings dialog layout
+";
+        let items = parse(body, "org", "l.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Useful references * A detailed reference about keyboard navigation in menus",
+                "(under \"Useful references\") Half-done checkbox about the settings dialog layout"
             ]
         );
     }
