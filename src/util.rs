@@ -40,21 +40,67 @@ pub fn which(bin: &str) -> Option<PathBuf> {
         return candidate.is_file().then(|| candidate.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    std::env::split_paths(&path).find_map(|dir| find_in(&dir, bin, cfg!(windows)))
+}
+
+const WINDOWS_EXTS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+
+/// `bin` in `dir`. Windows runs only files with an executable extension, and npm puts a shell
+/// script without one next to each `.cmd` launcher, so a bare name never matches that script.
+fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
+    let runnable = Path::new(bin)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| WINDOWS_EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)));
+    if !windows || runnable {
         let full = dir.join(bin);
-        if full.is_file() {
-            return Some(full);
-        }
-        if cfg!(windows) {
-            for ext in ["exe", "cmd", "bat"] {
-                let with = full.with_extension(ext);
-                if with.is_file() {
-                    return Some(with);
-                }
-            }
-        }
+        return full.is_file().then_some(full);
     }
-    None
+    WINDOWS_EXTS
+        .iter()
+        .map(|ext| dir.join(format!("{bin}.{ext}")))
+        .find(|p| p.is_file())
+}
+
+/// The program and first arguments that start `path`. npm installs a command on Windows as a
+/// `.cmd` launcher that runs `node <script>`, and Rust refuses to pass an argument with a line
+/// break to a batch file. Prompts have line breaks, so run node on the script directly.
+pub fn launcher(path: &Path) -> Vec<String> {
+    match npm_script(path) {
+        Some((node, script)) => vec![node.display().to_string(), script.display().to_string()],
+        None => vec![path.display().to_string()],
+    }
+}
+
+fn npm_script(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    static SCRIPT: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let is_cmd = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+    if !is_cmd {
+        return None;
+    }
+    let text = read_text(path, 64 * 1024)?;
+    let re = SCRIPT
+        .get_or_init(|| regex::Regex::new(r#""%~?dp0%?\\([^"%]+\.[cm]?js)""#).ok())
+        .as_ref()?;
+    let rel = re.captures_iter(&text).last()?.get(1)?.as_str();
+    let dir = path.parent()?;
+    let script = rel
+        .split('\\')
+        .filter(|part| !part.is_empty())
+        .fold(dir.to_path_buf(), |p, part| p.join(part));
+    if !script.is_file() {
+        return None;
+    }
+    let local = dir.join("node.exe");
+    let node = if local.is_file() {
+        local
+    } else {
+        which("node")?
+    };
+    Some((node, script))
 }
 
 pub fn mtime(path: &Path) -> Option<DateTime<Local>> {
@@ -190,6 +236,54 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_lookup_skips_the_npm_shell_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("codex"), "#!/bin/sh\n").unwrap();
+        std::fs::write(tmp.path().join("codex.cmd"), "@ECHO off\n").unwrap();
+        assert_eq!(
+            find_in(tmp.path(), "codex", true),
+            Some(tmp.path().join("codex.cmd"))
+        );
+        assert_eq!(
+            find_in(tmp.path(), "codex", false),
+            Some(tmp.path().join("codex"))
+        );
+        assert_eq!(
+            find_in(tmp.path(), "codex.cmd", true),
+            Some(tmp.path().join("codex.cmd"))
+        );
+        assert_eq!(find_in(tmp.path(), "missing", true), None);
+    }
+
+    #[test]
+    fn npm_cmd_launchers_run_node_on_their_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let script = ["node_modules", "@openai", "codex", "bin", "codex.js"]
+            .iter()
+            .fold(dir.to_path_buf(), |p, part| p.join(part));
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        std::fs::write(dir.join("node.exe"), "").unwrap();
+        let cmd = dir.join("codex.cmd");
+        std::fs::write(
+            &cmd,
+            "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        assert_eq!(
+            launcher(&cmd),
+            [
+                dir.join("node.exe").display().to_string(),
+                script.display().to_string()
+            ]
+        );
+        let other = dir.join("tool.cmd");
+        std::fs::write(&other, "@echo %*\r\n").unwrap();
+        assert_eq!(launcher(&other), [other.display().to_string()]);
+    }
 
     #[test]
     fn slugs() {

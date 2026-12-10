@@ -298,9 +298,9 @@ impl Agent {
             out.push(prompt.to_string());
         }
         if let Some(path) = &self.path
-            && let Some(first) = out.first_mut()
+            && !out.is_empty()
         {
-            *first = path.display().to_string();
+            out.splice(0..1, util::launcher(path));
         }
         out
     }
