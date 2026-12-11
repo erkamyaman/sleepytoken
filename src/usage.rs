@@ -254,15 +254,23 @@ fn gemini(agent: &Agent) -> Usage {
             let Some(text) = util::read_text(path, 64 * 1024 * 1024) else {
                 return unread();
             };
-            gemini_replies(&text, &path.to_string_lossy(), since, &mut seen);
+            if !gemini_replies(&text, &path.to_string_lossy(), since, &mut seen) {
+                return unread();
+            }
         }
     }
     gemini_usage(seen.len() as u64, limit)
 }
 
 /// Collects the ids of the model replies in one session file that are newer than `since`. Older Gemini CLI versions
-/// write one JSON object with a `messages` array, newer ones one message per line.
-pub fn gemini_replies(text: &str, tag: &str, since: DateTime<Local>, seen: &mut HashSet<String>) {
+/// write one JSON object with a `messages` array, newer ones one message per line. Returns false when the file looks
+/// half-written (Gemini rewrites old-style files in place), since counting it would understate the replies.
+pub fn gemini_replies(
+    text: &str,
+    tag: &str,
+    since: DateTime<Local>,
+    seen: &mut HashSet<String>,
+) -> bool {
     fn take(msg: &Value, since: DateTime<Local>, seen: &mut HashSet<String>, fallback: String) {
         if msg.get("type").and_then(Value::as_str) != Some("gemini") {
             return;
@@ -281,7 +289,18 @@ pub fn gemini_replies(text: &str, tag: &str, since: DateTime<Local>, seen: &mut 
     if let Ok(whole) = serde_json::from_str::<Value>(text) {
         values.push(whole);
     } else {
-        values.extend(text.lines().filter_map(|l| serde_json::from_str(l).ok()));
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        for (i, line) in lines.iter().enumerate() {
+            match serde_json::from_str(line) {
+                Ok(value) => values.push(value),
+                // Only the last line may be cut off, while a new message is being appended.
+                Err(_) if i + 1 == lines.len() => {}
+                Err(_) => return false,
+            }
+        }
+        if values.is_empty() {
+            return false;
+        }
     }
     for (n, value) in values.iter().enumerate() {
         match value.get("messages").and_then(Value::as_array) {
@@ -293,6 +312,7 @@ pub fn gemini_replies(text: &str, tag: &str, since: DateTime<Local>, seen: &mut 
             None => take(value, since, seen, format!("{tag}:{n}")),
         }
     }
+    true
 }
 
 pub fn gemini_usage(used: u64, limit: u64) -> Usage {
@@ -838,7 +858,7 @@ mod tests {
             {"id": "2", "timestamp": ts(2), "type": "gemini", "content": "ok", "tokens": {"total": 10}},
             {"id": "3", "timestamp": ts(30), "type": "gemini", "content": "yesterday"},
         ]});
-        gemini_replies(&old.to_string(), "a.json", since, &mut seen);
+        assert!(gemini_replies(&old.to_string(), "a.json", since, &mut seen));
         assert_eq!(seen.len(), 1);
         // newer versions: one message per line, with metadata lines and a rewritten message
         let new = format!(
@@ -855,8 +875,27 @@ not json
             serde_json::json!({"id": "5", "timestamp": ts(1), "type": "gemini", "content": "b again"}),
             serde_json::json!({"$set": {"lastUpdated": ts(0)}}),
         );
-        gemini_replies(&new, "b.jsonl", since, &mut seen);
+        assert!(gemini_replies(&new, "b.jsonl", since, &mut seen));
         assert_eq!(seen.len(), 3, "ids 2, 4 and 5; the repeated id counts once");
+    }
+
+    #[test]
+    fn gemini_gives_up_on_a_half_written_old_style_session() {
+        let since = Local::now() - chrono::Duration::hours(24);
+        let ts = Local::now().to_rfc3339();
+        let old = serde_json::json!({"sessionId": "a", "messages": [
+            {"id": "1", "timestamp": ts, "type": "gemini", "content": "ok"},
+        ]});
+        let compact = old.to_string();
+        let pretty = serde_json::to_string_pretty(&old).unwrap();
+        for cut in [
+            &compact[..compact.len() / 2],
+            &pretty[..pretty.len() / 2],
+            "",
+        ] {
+            let mut seen = HashSet::new();
+            assert!(!gemini_replies(cut, "a.json", since, &mut seen), "{cut:?}");
+        }
     }
 
     #[test]
