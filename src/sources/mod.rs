@@ -143,6 +143,18 @@ fn code_fence(line: &str) -> Option<(&str, &str)> {
     (width >= 3 && (marker != b'`' || !info.contains('`'))).then_some((&line[..width], info))
 }
 
+/// What follows a Markdown list marker (`-`, `*`, `+`, `1.` or `1)`) and its space, or None when
+/// the line is not a list item.
+fn after_list_marker(line: &str) -> Option<&str> {
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = match digits {
+        0 => line.strip_prefix(['-', '*', '+'])?,
+        1..=9 => line[digits..].strip_prefix(['.', ')'])?,
+        _ => return None,
+    };
+    rest.starts_with([' ', '\t']).then(|| rest.trim_start())
+}
+
 pub fn lines_with_ideas(
     body: &str,
     source: &str,
@@ -176,14 +188,12 @@ pub fn lines_with_ideas(
             heading = h.trim_start_matches('#').trim().to_string();
             continue;
         }
-        let unchecked = line
-            .strip_prefix("- [ ]")
-            .or_else(|| line.strip_prefix("* [ ]"))
+        let item = after_list_marker(line);
+        let unchecked = item
+            .and_then(|rest| rest.strip_prefix("[ ]"))
             .map(str::trim);
-        let checked = ["- [x]", "- [X]", "* [x]", "* [X]"]
-            .iter()
-            .any(|p| line.starts_with(p));
-        let list_item = !checked && (line.starts_with("- ") || line.starts_with("* "));
+        let checked = item.is_some_and(|rest| rest.starts_with("[x]") || rest.starts_with("[X]"));
+        let list_item = item.is_some() && !checked;
         let weight = match unchecked {
             Some(rest) if rest.len() >= 8 => 3.0,
             Some(_) => 0.0,
@@ -203,8 +213,7 @@ pub fn lines_with_ideas(
             let next = next.trim();
             if next.is_empty()
                 || next.starts_with('#')
-                || next.starts_with("- ")
-                || next.starts_with("* ")
+                || after_list_marker(next).is_some()
                 || code_fence(next).is_some()
                 || ideas::starts_like_idea(next)
             {
@@ -240,6 +249,21 @@ mod tests {
         assert!(items[0].text.contains("under \"Plans\""));
         assert_eq!(items[0].location, "notes.md:2");
         assert!(items[1].text.contains("menu bar"));
+
+        let body = "- [ ] Add a weekly digest of finished tasks\n+ [ ] Build a tiny menu bar token meter\n1. [ ] Write a changelog generator for my notes\n+ [x] Ship the release notes page\n2) [X] Record the demo video at night\n";
+        let items = lines_with_ideas(body, "markdown", "todo.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Add a weekly digest of finished tasks",
+                "Build a tiny menu bar token meter",
+                "Write a changelog generator for my notes",
+            ]
+        );
+        assert_eq!(after_list_marker("12. next"), Some("next"));
+        assert_eq!(after_list_marker("---"), None);
+        assert_eq!(after_list_marker("2026.12 was a year"), None);
     }
 
     #[test]
