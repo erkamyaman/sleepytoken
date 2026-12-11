@@ -3,6 +3,7 @@ mod awake;
 mod config;
 mod events;
 mod ideas;
+mod init;
 mod limits;
 mod night;
 mod prompts;
@@ -108,6 +109,15 @@ enum Cmd {
         )]
         seconds: f64,
     },
+    #[command(about = "Create a starter ~/.sleepytoken/config.toml tailored to installed agents")]
+    Init {
+        #[arg(long, help = "Write defaults without interactive prompts")]
+        yes: bool,
+        #[arg(long, help = "Overwrite an existing config file")]
+        force: bool,
+    },
+    #[command(about = "Validate and print the active configuration")]
+    Config,
 }
 
 fn main() {
@@ -178,8 +188,14 @@ fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf>
 }
 
 fn real_main(cli: Cli) -> Result<()> {
+    if let Cmd::Init { yes, force } = cli.command {
+        let path = init::default_config_path(cli.config.as_deref());
+        return init::run_init(&path, yes, force);
+    }
     let cfg = config::Config::load(cli.config.as_deref())?;
     match cli.command {
+        Cmd::Init { .. } => unreachable!(),
+        Cmd::Config => init::run_show(&cfg, cli.config.as_deref()),
         Cmd::Run {
             prompt,
             at,
