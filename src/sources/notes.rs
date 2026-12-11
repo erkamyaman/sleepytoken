@@ -54,7 +54,10 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     }
     dirs.retain(|d| d.is_dir());
     dirs.sort();
-    dirs.dedup();
+    // `~/notes` and `~/Notes` are one folder on a case-insensitive disk, and a link is one folder
+    // under two names: keep the first spelling of each real folder.
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
     dirs
 }
 
@@ -319,6 +322,54 @@ fn parse_apple_reminders(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success());
+    }
+
+    #[test]
+    fn one_folder_under_two_names_is_read_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("todo.md"),
+            "- [ ] Write a changelog generator for my notes app\n",
+        )
+        .unwrap();
+        let mut names = vec![notes.clone()];
+        let link = tmp.path().join("linked-notes");
+        if link_dir(&notes, &link) {
+            names.push(link);
+        }
+        // On a case-insensitive disk (macOS, Windows) this is the same folder too.
+        let upper = tmp.path().join("NOTES");
+        if upper.is_dir() {
+            names.push(upper);
+        }
+        assert!(
+            names.len() > 1,
+            "could not make a second name for the folder"
+        );
+        let list: Vec<String> = names
+            .iter()
+            .map(|n| format!("{:?}", n.display().to_string()))
+            .collect();
+        let cfg: Config =
+            toml::from_str(&format!("[sources]\nmarkdown = [{}]\n", list.join(", "))).unwrap();
+        assert_eq!(note_dirs(&cfg).len(), 1);
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+    }
 
     #[test]
     fn parse_apple_reminders_keeps_ideas_and_skips_past_week_chores() {
