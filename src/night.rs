@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, Once};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -81,18 +82,91 @@ fn night_dir(out: &Path, date: &str) -> PathBuf {
     dir
 }
 
-fn keep_awake() {
-    static AWAKE: Once = Once::new();
-    AWAKE.call_once(|| {
-        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-            let _ = Command::new("caffeinate")
-                .args(["-i", "-w", &std::process::id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
+struct AwakeGuard {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    child: Option<Child>,
+    #[cfg(target_os = "windows")]
+    active: bool,
+}
+
+#[cfg(target_os = "windows")]
+mod win_awake {
+    pub const ES_CONTINUOUS: u32 = 0x8000_0000;
+    pub const ES_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+}
+
+impl AwakeGuard {
+    fn acquire() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            let child = util::which("caffeinate").and_then(|_| {
+                Command::new("caffeinate")
+                    .args(["-i", "-w", &std::process::id().to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            });
+            Self { child }
         }
-    });
+        #[cfg(target_os = "linux")]
+        {
+            let child = util::which("systemd-inhibit").and_then(|_| {
+                Command::new("systemd-inhibit")
+                    .args([
+                        "--what=idle:sleep",
+                        "--who=sleepytoken",
+                        "--why=sleepytoken",
+                        "--mode=block",
+                        "cat",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .ok()
+            });
+            Self { child }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // SAFETY: SetThreadExecutionState is a standard Win32 kernel32 call with no pointer args.
+            let prev = unsafe {
+                win_awake::SetThreadExecutionState(
+                    win_awake::ES_CONTINUOUS | win_awake::ES_SYSTEM_REQUIRED,
+                )
+            };
+            Self { active: prev != 0 }
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        {
+            Self {}
+        }
+    }
+}
+
+impl Drop for AwakeGuard {
+    fn drop(&mut self) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(mut child) = self.child.take() {
+            drop(child.stdin.take());
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(target_os = "windows")]
+        if self.active {
+            // SAFETY: Resets only this thread's continuous execution-state requirement.
+            unsafe {
+                win_awake::SetThreadExecutionState(win_awake::ES_CONTINUOUS);
+            }
+        }
+    }
 }
 
 fn sleep_until(when: DateTime<Local>) {
@@ -114,6 +188,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     if opts.wake <= opts.start_at.unwrap_or(now) {
         bail!("the wake time has already passed");
     }
+    let mut _awake: Option<AwakeGuard> = None;
     if let Some(start_at) = opts.start_at
         && start_at > now
     {
@@ -125,7 +200,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             ));
         } else {
             let _ = ctrlc::set_handler(runner::request_stop);
-            keep_awake();
+            _awake.get_or_insert_with(AwakeGuard::acquire);
             ui::step(&format!(
                 "waiting until {} to start (keeping awake · Ctrl-C cancels)",
                 start_at.format("%a %H:%M")
@@ -201,7 +276,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             );
         }
     }
-    keep_awake();
+    if !opts.dry_run {
+        _awake.get_or_insert_with(AwakeGuard::acquire);
+    }
 
     let (items, reports) = sources::collect(cfg, &every);
     let snippets = items.len();
@@ -959,5 +1036,11 @@ mod tests {
         assert_eq!(reserve_hit(&agent, &unknown), None);
         agent.reserve_percent = None;
         assert_eq!(reserve_hit(&agent, &low), None);
+    }
+
+    #[test]
+    fn awake_guard_acquires_and_drops_cleanly() {
+        let guard = AwakeGuard::acquire();
+        drop(guard);
     }
 }
