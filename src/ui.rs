@@ -106,9 +106,15 @@ pub fn step(text: &str) {
 }
 
 pub fn ok(text: &str) {
-    println!("{} {text}", green("✓"));
+    safe_println!("{} {text}", green("✓"));
 }
 
+/// Errors go to stderr, so `ideas --json > file` keeps the error out of the file. A closed
+/// stderr exits quietly, as `safe_println!` does for stdout.
 pub fn fail(text: &str) {
-    println!("{} {text}", red("✗"));
+    if let Err(e) = writeln!(std::io::stderr(), "{} {text}", red("✗"))
+        && e.kind() == std::io::ErrorKind::BrokenPipe
+    {
+        std::process::exit(1);
+    }
 }
