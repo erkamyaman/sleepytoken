@@ -389,7 +389,7 @@ mod windows_tests {
         std::fs::write(bin.join("fake-agent"), "#!/bin/sh\n").unwrap();
         std::fs::write(
             bin.join("fake-agent.cmd"),
-            "@ECHO off\r\n\"node\"  \"%dp0%\\node_modules\\fake-agent\\cli.js\" %*\r\n",
+            crate::util::npm_shim(r"node_modules\fake-agent\cli.js"),
         )
         .unwrap();
         let work = tmp.path().join("work");

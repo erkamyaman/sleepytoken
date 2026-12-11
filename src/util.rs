@@ -72,8 +72,28 @@ pub fn launcher(path: &Path) -> Vec<String> {
     }
 }
 
+/// The lines of the `.cmd` launcher npm writes (cmd-shim), other than the one that starts node.
+const NPM_SHIM_LINES: &[&str] = &[
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    "IF EXIST \"%dp0%\\node.exe\" (",
+    "SET \"_prog=%dp0%\\node.exe\"",
+    ") ELSE (",
+    "SET \"_prog=node\"",
+    "SET PATHEXT=%PATHEXT:;.JS;=;%",
+    ")",
+];
+
+/// The script an npm launcher runs. Only a launcher that is npm's template line for line, starting
+/// the script with no node options, is taken: anything else may set up something node needs.
 fn npm_script(path: &Path) -> Option<(PathBuf, PathBuf)> {
-    static SCRIPT: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    static LAUNCH: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
     let is_cmd = path
         .extension()
         .and_then(|e| e.to_str())
@@ -82,12 +102,27 @@ fn npm_script(path: &Path) -> Option<(PathBuf, PathBuf)> {
         return None;
     }
     let text = read_text(path, 64 * 1024)?;
-    let re = SCRIPT
-        .get_or_init(|| regex::Regex::new(r#""%~?dp0%?\\([^"%]+\.[cm]?js)""#).ok())
+    let launch = LAUNCH
+        .get_or_init(|| {
+            regex::Regex::new(
+                r#"(?i)^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%"\s+"%dp0%\\([^"%]+\.[cm]?js)"\s+%\*$"#,
+            )
+            .ok()
+        })
         .as_ref()?;
-    let rel = re.captures_iter(&text).last()?.get(1)?.as_str();
+    let mut rel = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(caps) = launch.captures(line) {
+            if rel.is_some() {
+                return None;
+            }
+            rel = Some(caps.get(1)?.as_str());
+        } else if !NPM_SHIM_LINES.iter().any(|t| t.eq_ignore_ascii_case(line)) {
+            return None;
+        }
+    }
     let dir = path.parent()?;
-    let script = rel
+    let script = rel?
         .split('\\')
         .filter(|part| !part.is_empty())
         .fold(dir.to_path_buf(), |p, part| p.join(part));
@@ -101,6 +136,16 @@ fn npm_script(path: &Path) -> Option<(PathBuf, PathBuf)> {
         which("node")?
     };
     Some((node, script))
+}
+
+/// The `.cmd` launcher npm writes for a script at `rel` (backslashes) under its folder.
+#[cfg(test)]
+pub(crate) fn npm_shim(rel: &str) -> String {
+    let mut text = NPM_SHIM_LINES.join("\r\n");
+    text.push_str(&format!(
+        "\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\{rel}\" %*\r\n"
+    ));
+    text
 }
 
 pub fn mtime(path: &Path) -> Option<DateTime<Local>> {
@@ -267,12 +312,9 @@ mod tests {
         std::fs::create_dir_all(script.parent().unwrap()).unwrap();
         std::fs::write(&script, "").unwrap();
         std::fs::write(dir.join("node.exe"), "").unwrap();
+        let shim = npm_shim(r"node_modules\@openai\codex\bin\codex.js");
         let cmd = dir.join("codex.cmd");
-        std::fs::write(
-            &cmd,
-            "@ECHO off\r\nIF EXIST \"%dp0%\\node.exe\" (\r\n  SET \"_prog=%dp0%\\node.exe\"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
-        )
-        .unwrap();
+        std::fs::write(&cmd, &shim).unwrap();
         assert_eq!(
             launcher(&cmd),
             [
@@ -280,9 +322,19 @@ mod tests {
                 script.display().to_string()
             ]
         );
-        let other = dir.join("tool.cmd");
-        std::fs::write(&other, "@echo %*\r\n").unwrap();
-        assert_eq!(launcher(&other), [other.display().to_string()]);
+
+        // Anything npm's template does not have stays a .cmd: node options from the script's
+        // shebang, or a wrapper that sets something up before it starts node.
+        let cases = [
+            shim.replace("\"%_prog%\"  ", "\"%_prog%\"  --require ./boot.cjs "),
+            shim.replace("SETLOCAL", "SETLOCAL\r\nSET AGENT_MODE=required"),
+            "@echo off\r\nnode \"%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+                .to_string(),
+        ];
+        for text in cases {
+            std::fs::write(&cmd, &text).unwrap();
+            assert_eq!(launcher(&cmd), [cmd.display().to_string()], "{text}");
+        }
     }
 
     #[test]
