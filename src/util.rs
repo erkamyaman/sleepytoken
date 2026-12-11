@@ -173,18 +173,32 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`.
 pub fn parse_duration(text: &str) -> Option<Duration> {
-    let text = text.trim();
-    let (num, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
-    let n: u64 = num.parse().ok()?;
-    let secs = match unit.trim() {
-        "s" => n,
-        "m" | "min" => n.checked_mul(60)?,
-        "h" => n.checked_mul(3600)?,
-        "d" => n.checked_mul(86_400)?,
-        _ => return None,
-    };
-    Some(Duration::from_secs(secs))
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut total: u64 = 0;
+    while !rest.is_empty() {
+        let (num, tail) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
+        let n: u64 = num.parse().ok()?;
+        let tail = tail.trim_start();
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        let (unit, tail) = tail.split_at(end);
+        let secs = match unit.to_ascii_lowercase().as_str() {
+            "s" => n,
+            "m" | "min" => n.checked_mul(60)?,
+            "h" => n.checked_mul(3600)?,
+            "d" => n.checked_mul(86_400)?,
+            _ => return None,
+        };
+        total = total.checked_add(secs)?;
+        rest = tail.trim_start();
+    }
+    Some(Duration::from_secs(total))
 }
 
 #[cfg(test)]
@@ -202,6 +216,18 @@ mod tests {
         assert_eq!(parse_duration("6h"), Some(Duration::from_secs(21_600)));
         assert_eq!(parse_duration("90m"), Some(Duration::from_secs(5400)));
         assert_eq!(parse_duration("x"), None);
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("6H"), Some(Duration::from_secs(21_600)));
+        assert_eq!(parse_duration(" 2Min "), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("1d6h"), Some(Duration::from_secs(108_000)));
+        assert_eq!(parse_duration("90 m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("1h 30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("90"), None);
+        assert_eq!(parse_duration("1h30x"), None);
+        assert_eq!(parse_duration(""), None);
+        assert_eq!(parse_duration("h"), None);
+        assert_eq!(parse_duration("99999999999999999d"), None);
+        assert_eq!(parse_duration("18446744073709551615s1s"), None);
     }
 
     #[test]
