@@ -285,7 +285,12 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         lines.push(format!("  {} {picker}", ui::bold("picker")));
     }
     if let Some(url) = &cfg.notify_url {
-        lines.push(format!("  {} {url}", ui::bold("notify")));
+        let note = if crate::report::valid_notify_url(url).is_some() {
+            String::new()
+        } else {
+            format!(" {}", ui::amber("(ignored: needs https:// or http://)"))
+        };
+        lines.push(format!("  {} {url}{note}", ui::bold("notify")));
     }
     let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
@@ -423,6 +428,20 @@ limit_patterns = ["custom limit"]
         assert!(out.contains("reserve 12.5%"));
         assert!(out.contains("sessions: ~/.codex/custom"));
         assert!(out.contains("1 limit pattern(s)"));
+        assert!(!out.contains("ignored"));
+    }
+
+    #[test]
+    fn format_show_flags_a_notify_url_that_will_be_ignored() {
+        let cfg: Config = toml::from_str("notify_url = \"ntfy.sh/my-sleepytoken\"\n").unwrap();
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert!(
+            out.contains("ntfy.sh/my-sleepytoken (ignored: needs https:// or http://)"),
+            "{out}"
+        );
+        let cfg: Config =
+            toml::from_str("notify_url = \"https://ntfy.sh/my-sleepytoken\"\n").unwrap();
+        assert!(!format_show(&cfg, None).unwrap().contains("ignored"));
     }
 
     #[test]
