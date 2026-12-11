@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Droid, Amp, Goose and Crush: checked their headless commands (Factory Droid, Amp, Goose, Crush docs and `--help`). Droid now runs at `--auto medium`: `high` also allows `git push`, `medium` blocks it, and the tonight run never pushes. Goose "credits exhausted" and Amp "used up your usage balance" now count as hitting the limit; Droid's and Crush's messages already did.
+- Copilot CLI: checked its headless command against Copilot CLI 1.0.124 (it is right). Its rate-limit messages "You've hit the rate limit for this model", "You've reached your weekly rate limit" and "Rate limited. Pausing ..." now count as hitting the limit.
 - Windows: when a run's time is up or you press Ctrl-C, the agent and every tool it started are stopped, not just the agent. They are held in a Job Object, as process groups do on macOS and Linux.
 - Homebrew: `Formula/sleepytoken.rb` installs the macOS and Linux release binaries, and every release now ships a matching `sleepytoken.rb` made by `scripts/homebrew-formula.mjs` (#24, #36 by @qinghuanandejiangshi).
 
