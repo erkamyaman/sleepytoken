@@ -341,7 +341,9 @@ mod windows_tests {
         let script = "$p = Start-Process -PassThru -WindowStyle Hidden -FilePath ping \
                       -ArgumentList '-n','120','127.0.0.1'; \
                       Set-Content -Path tool.pid -Value $p.Id; Start-Sleep -Seconds 120";
-        let deadline = Local::now() + chrono::Duration::seconds(8);
+        // Generous: PowerShell can take well over 8 s to start on a loaded CI runner, and the
+        // tool must be running before the deadline passes.
+        let deadline = Local::now() + chrono::Duration::seconds(25);
         let outcome = invoke(
             &agent,
             &Matcher::new(&[]),
