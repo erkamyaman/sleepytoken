@@ -99,12 +99,16 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
     out.push_str("\n[sources]\n");
     out.push_str("# only = [\"markdown\", \"claude\", \"codex\"]\n");
     out.push_str("# skip = [\"apple-notes\", \"apple-reminders\"]\n");
-    if probe.markdown_dirs.is_empty() {
-        out.push_str("# markdown = [\"~/notes\"]\n");
-    } else {
-        let items: Vec<String> = probe.markdown_dirs.iter().map(|d| toml_string(d)).collect();
-        out.push_str(&format!("markdown = [{}]\n", items.join(", ")));
+    // Setting `markdown` replaces the default folders (Obsidian, Logseq, the Obsidian vault
+    // registry, Claude's memory files), and the folders found here are defaults already.
+    if !probe.markdown_dirs.is_empty() {
+        out.push_str(&format!(
+            "# Found notes in {}: read by default, with Obsidian, Logseq and Claude's memory.\n",
+            probe.markdown_dirs.join(", ")
+        ));
     }
+    out.push_str("# Setting markdown replaces all the default note folders.\n");
+    out.push_str("# markdown = [\"~/notes\"]\n");
     out.push_str("# repos = [\"~/code\"]\n");
 
     let usage_agents: Vec<&DetectedAgent> = probe.agents.iter().filter(|a| a.has_usage).collect();
@@ -387,7 +391,8 @@ mod tests {
             cfg.notify_url.as_deref(),
             Some("https://ntfy.sh/test-topic")
         );
-        assert_eq!(cfg.sources.markdown, vec!["~/notes"]);
+        assert!(cfg.sources.markdown.is_empty());
+        assert!(text.contains("# Found notes in ~/notes"));
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(25.0));
         assert_eq!(cfg.agents["claude"].reserve_percent, Some(25.0));
         assert!(!cfg.agents.contains_key("gemini"));
