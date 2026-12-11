@@ -224,6 +224,26 @@ mod tests {
     }
 
     #[test]
+    fn copilot_rate_limit_messages_are_limits() {
+        let agent = crate::agents::all(&crate::config::Config::default())
+            .into_iter()
+            .find(|a| a.name == "copilot")
+            .unwrap();
+        let m = Matcher::new(&agent.limit_patterns);
+        // from `copilot help limits` (Copilot CLI 1.0.124)
+        for text in [
+            "You've hit the rate limit for this model.",
+            "You've hit your session rate limit.",
+            "You've reached your weekly rate limit.",
+            "You've hit your rate limit.",
+            "Rate limited. Pausing 2 pending messages for 5 minutes before continuing.",
+        ] {
+            assert!(m.hit(text, ExitStatus::Failed, 80), "{text}");
+        }
+        assert!(!m.hit("Edited 3 files.", ExitStatus::Failed, 20));
+    }
+
+    #[test]
     fn epoch_reset() {
         let t = parse_reset("Claude AI usage limit reached|1796000000", at(1, 0)).unwrap();
         assert_eq!(t.timestamp(), 1_796_000_000);
