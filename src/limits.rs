@@ -187,6 +187,31 @@ mod tests {
     }
 
     #[test]
+    fn droid_amp_goose_and_crush_limit_messages_are_limits() {
+        let agents = crate::agents::all(&crate::config::Config::default());
+        let hits = |name: &str, text: &str| {
+            let agent = agents.iter().find(|a| a.name == name).unwrap();
+            Matcher::new(&agent.limit_patterns).hit(text, ExitStatus::Failed, 120)
+        };
+        // Factory Droid (docs.factory.com troubleshooting)
+        assert!(hits("droid", "Standard Usage limit reached"));
+        assert!(hits("droid", "Unrecoverable 402: usage limit reached"));
+        // Goose (crates/oi-kit-provider-types/src/errors.rs)
+        assert!(hits("goose", "Credits exhausted: add credits to continue"));
+        // Amp
+        assert!(hits("amp", "You have used up your usage balance"));
+        assert!(!hits("goose", "Wrote 3 files"));
+    }
+
+    #[test]
+    fn droid_runs_at_medium_autonomy_so_git_push_stays_blocked() {
+        let agents = crate::agents::all(&crate::config::Config::default());
+        let droid = agents.iter().find(|a| a.name == "droid").unwrap();
+        let at = droid.command.iter().position(|a| a == "--auto").unwrap();
+        assert_eq!(droid.command[at + 1], "medium");
+    }
+
+    #[test]
     fn epoch_reset() {
         let t = parse_reset("Claude AI usage limit reached|1796000000", at(1, 0)).unwrap();
         assert_eq!(t.timestamp(), 1_796_000_000);
