@@ -9,6 +9,7 @@ pub const COMMON_PATTERNS: &[&str] = &[
     r"(?i)\blimit reached",
     r"(?i)rate[- ]limit(?:ed| exceeded| reached)",
     r"(?i)quota (?:exceeded|exhausted)",
+    r"(?i)exceeded your current quota",
     r"(?i)resource_exhausted",
     r"(?i)too many requests",
     r"(?i)out of (?:credits|tokens|usage)",
@@ -184,6 +185,42 @@ mod tests {
     fn custom_patterns() {
         let m = Matcher::new(&["out of juice".to_string()]);
         assert!(m.hit("agent: out of juice", ExitStatus::Failed, 20));
+    }
+
+    #[test]
+    fn opencode_qwen_and_aider_limit_messages_are_limits() {
+        let agents = crate::agents::all(&crate::config::Config::default());
+        let hits = |name: &str, text: &str| {
+            let agent = agents.iter().find(|a| a.name == name).unwrap();
+            Matcher::new(&agent.limit_patterns).hit(text, ExitStatus::Failed, 120)
+        };
+        // OpenCode 1.19.6, strings in its app code
+        assert!(hits("opencode", "Free usage exceeded, subscribe to Go"));
+        assert!(hits("opencode", "Go limit reached"));
+        assert!(hits(
+            "opencode",
+            "Usage limit reached. It will reset in 3 hours."
+        ));
+        // Qwen Code 0.29.9
+        assert!(hits(
+            "qwen",
+            "Quota exhausted: free allocated quota exceeded  Please retry after the reset time, or switch to another API key / auth method."
+        ));
+        assert!(hits("qwen", "Rate limit exceeded. Try again later."));
+        // Aider 0.86.2 (aider/exceptions.py), and the wording OpenAI sends through it
+        assert!(hits(
+            "aider",
+            "The API provider has rate limited you. Try again later or check your quotas."
+        ));
+        assert!(hits(
+            "aider",
+            "Insufficient credits with the API provider. Please add credits."
+        ));
+        assert!(hits(
+            "aider",
+            "You exceeded your current quota, please check your plan and billing details."
+        ));
+        assert!(!hits("aider", "Applied edit to src/main.rs"));
     }
 
     #[test]

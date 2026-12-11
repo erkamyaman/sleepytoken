@@ -155,7 +155,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "opencode",
         command: &["opencode", "run", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)free usage exceeded"],
         sessions: &[(
             "~/.local/share/opencode/storage",
             &["json"],
@@ -207,7 +207,7 @@ const BUILTINS: &[Builtin] = &[
             "--message",
             "{prompt}",
         ],
-        limits: &[],
+        limits: &[r"(?i)insufficient credits"],
         sessions: &[],
         usage: UsageKind::None,
     },
