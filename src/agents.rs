@@ -147,7 +147,11 @@ const BUILTINS: &[Builtin] = &[
             "--deny-tool",
             "shell(git push)",
         ],
-        limits: &[],
+        limits: &[
+            r"(?i)hit the rate limit for this model",
+            r"(?i)reached your weekly rate limit",
+            r"(?i)rate limited\. pausing",
+        ],
         sessions: &[
             ("~/.copilot/session-state", &["jsonl", "json"], None),
             ("~/.copilot/history-session-state", &["json"], None),
