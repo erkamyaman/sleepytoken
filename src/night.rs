@@ -14,6 +14,7 @@ use crate::limits::Matcher;
 use crate::prompts;
 use crate::report;
 use crate::runner::{self, Outcome, TickAction};
+use crate::schedule::{self, Schedule};
 use crate::sources;
 use crate::tasks::{self, Phase, Status, Task};
 use crate::ui;
@@ -22,15 +23,13 @@ use crate::util;
 
 pub struct Options {
     pub prompt: Option<String>,
-    pub start_at: Option<DateTime<Local>>,
-    pub wake: DateTime<Local>,
+    pub schedule: Schedule,
     pub only_agents: Option<Vec<String>>,
+    pub reserve_override: Option<f64>,
     pub dry_run: bool,
     pub out: PathBuf,
     pub max_tasks: usize,
     pub first_pick: usize,
-    pub run_minutes: u64,
-    pub retry_minutes: u64,
     pub picker: Option<String>,
     pub save_at: f64,
 }
@@ -111,17 +110,18 @@ pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let now = Local::now();
-    if opts.wake <= opts.start_at.unwrap_or(now) {
+    let sched = &opts.schedule;
+    if sched.wake <= sched.start_at.unwrap_or(now) {
         bail!("the wake time has already passed");
     }
-    if let Some(start_at) = opts.start_at
+    if let Some(start_at) = sched.start_at
         && start_at > now
     {
         if opts.dry_run {
             ui::step(&format!(
                 "dry run: would wait until {} before starting (until {})",
                 start_at.format("%a %H:%M"),
-                opts.wake.format("%a %H:%M")
+                sched.wake.format("%a %H:%M")
             ));
         } else {
             let _ = ctrlc::set_handler(runner::request_stop);
@@ -138,20 +138,20 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         }
     }
     let start = Local::now();
-    if opts.wake <= start {
+    if sched.wake <= start {
         bail!("the wake time has already passed");
     }
     let date = start.format("%Y-%m-%d").to_string();
     let night = night_dir(&opts.out, &date);
     std::fs::create_dir_all(&night)?;
     let log = Log::open(&night.join("events.jsonl"));
+    let summary_sched = sched.summary_line(start, opts.max_tasks, opts.reserve_override);
     log.emit(
         "start",
         "",
         "",
         &format!(
-            "until {} · results in {} · Ctrl-C stops and still writes the report",
-            opts.wake.format("%a %H:%M"),
+            "{summary_sched} · results in {} · Ctrl-C stops and still writes the report",
             util::tilde(&night)
         ),
     );
@@ -173,7 +173,12 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     }
     let mut states: Vec<AgentState> = runnable
         .into_iter()
-        .map(|agent| {
+        .map(|mut agent| {
+            if let Some(r) = opts.reserve_override
+                && agent.usage != crate::agents::UsageKind::None
+            {
+                agent.reserve_percent = (r > 0.0).then_some(r);
+            }
             let usage = usage::read(&agent);
             let reserved = reserve_hit(&agent, &usage).is_some();
             AgentState {
@@ -307,7 +312,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 &task_list,
                 &done_titles,
                 &night,
-                opts.wake,
+                sched.wake,
             ) {
                 Ok(picks) => {
                     states[i].runs += 1;
@@ -320,7 +325,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 }
                 Err(Outcome::Limit(reset)) => {
                     let until = reset.filter(|r| *r > Local::now()).unwrap_or_else(|| {
-                        Local::now() + chrono::Duration::minutes(opts.retry_minutes as i64)
+                        Local::now() + chrono::Duration::minutes(sched.retry_minutes as i64)
                     });
                     states[i].limits += 1;
                     states[i].blocked_until = Some(until);
@@ -518,9 +523,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         (a, m)
     };
     let me = agent.name.as_str();
+    let sched = &opts.schedule;
     loop {
         let now = Local::now();
-        if now >= opts.wake || runner::stopped() {
+        if now >= sched.wake || runner::stopped() {
             break;
         }
         let (blocked, retired) = {
@@ -547,7 +553,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         }
         if let Some(until) = blocked {
             if until > now {
-                if until >= opts.wake {
+                if until >= sched.wake {
                     log.emit(
                         "idle",
                         me,
@@ -559,7 +565,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     );
                     break;
                 }
-                sleep_until(until.min(opts.wake));
+                sleep_until(until.min(sched.wake));
                 continue;
             }
             lock().agents[i].blocked_until = None;
@@ -614,7 +620,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     &taken,
                     &done_titles,
                     night,
-                    opts.wake,
+                    sched.wake,
                 );
                 let mut s = lock();
                 s.refilling = false;
@@ -647,7 +653,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     }
                     Err(Outcome::Limit(reset)) => {
                         let until = reset.filter(|r| *r > Local::now()).unwrap_or_else(|| {
-                            Local::now() + chrono::Duration::minutes(opts.retry_minutes as i64)
+                            Local::now() + chrono::Duration::minutes(sched.retry_minutes as i64)
                         });
                         s.agents[i].limits += 1;
                         s.agents[i].blocked_until = Some(until);
@@ -667,7 +673,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 s.refilling || s.tasks.iter().any(|t| t.status == Status::Running)
             };
             if busy {
-                sleep_until((Local::now() + chrono::Duration::seconds(5)).min(opts.wake));
+                sleep_until((Local::now() + chrono::Duration::seconds(5)).min(sched.wake));
                 continue;
             }
             log.emit("idle", me, "", "nothing left to work on");
@@ -691,15 +697,20 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 (prompts::build(&task.kind, mode), "building")
             }
         };
-        log.emit("phase", me, &task.slug, label);
+        let started = Local::now();
+        let (deadline, capped_by_wake) = sched.run_deadline(started);
+        let left_str = schedule::format_span(sched.remaining(started));
+        let phase_detail = if capped_by_wake {
+            format!("{label} · last {left_str} before wake")
+        } else {
+            format!("{label} · {left_str} left")
+        };
+        log.emit("phase", me, &task.slug, &phase_detail);
         let run_no = task.runs + 1;
         let log_path = task
             .dir
             .join(".sleepytoken")
             .join(format!("{run_no:02}-{me}-{label}.log"));
-        let started = Local::now();
-        let deadline =
-            (started + chrono::Duration::minutes(opts.run_minutes as i64)).min(opts.wake);
         let live_usage = matches!(
             agent.usage,
             crate::agents::UsageKind::Codex | crate::agents::UsageKind::Agy
@@ -764,7 +775,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
         st.runs += 1;
         st.minutes += (Local::now() - started).num_minutes();
         let ended_externally = match &outcome {
-            Outcome::Timeout(at) => *at >= opts.wake || runner::stopped(),
+            Outcome::Timeout(at) => *at >= sched.wake || runner::stopped(),
             _ => false,
         };
         let mut retire = false;
@@ -773,7 +784,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 st.limits += 1;
                 st.failures_in_row = 0;
                 let until = reset.filter(|r| *r > Local::now()).unwrap_or_else(|| {
-                    Local::now() + chrono::Duration::minutes(opts.retry_minutes as i64)
+                    Local::now() + chrono::Duration::minutes(sched.retry_minutes as i64)
                 });
                 st.blocked_until = Some(until);
                 log.emit(
@@ -848,7 +859,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     "fail",
                     me,
                     &t.slug,
-                    &format!("still running after {} min, stopped it", opts.run_minutes),
+                    &format!("still running after {} min, stopped it", sched.run_minutes),
                 );
             }
             Outcome::Limit(_) | Outcome::Reserved => {}
@@ -865,7 +876,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             Outcome::Ok => None,
             Outcome::Limit(_) => Some("it hit its usage limit"),
             Outcome::Reserved => Some("it reached its morning budget reserve"),
-            Outcome::Timeout(at) if *at >= opts.wake => Some("the night ended at your wake time"),
+            Outcome::Timeout(at) if *at >= sched.wake => Some("the night ended at your wake time"),
             Outcome::Timeout(_) if runner::stopped() => Some("you stopped the night"),
             Outcome::Timeout(_) => Some("its run took too long"),
             Outcome::Failed(_) => Some("it exited with an error"),

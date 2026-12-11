@@ -7,6 +7,7 @@ mod night;
 mod prompts;
 mod report;
 mod runner;
+mod schedule;
 mod sources;
 mod tasks;
 mod ui;
@@ -18,7 +19,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use chrono::{DateTime, Local, NaiveTime, TimeZone};
+use chrono::Local;
 use clap::{Parser, Subcommand};
 
 #[derive(Parser)]
@@ -72,6 +73,18 @@ enum Cmd {
         agents: Option<Vec<String>>,
         #[arg(long, help = "Most tasks to take on tonight (default 6)")]
         max_tasks: Option<usize>,
+        #[arg(
+            long,
+            value_name = "MINUTES",
+            help = "Max minutes per agent run (overrides run_minutes in config)"
+        )]
+        run_minutes: Option<u64>,
+        #[arg(
+            long,
+            value_name = "PERCENT",
+            help = "Keep this % of budget for morning on usage-tracked agents (0-100)"
+        )]
+        reserve: Option<f64>,
         #[arg(long, help = "Mine and rank ideas, show the plan, start no agent")]
         dry_run: bool,
         #[arg(long, help = "Where the night's folders go (default ~/sleepytoken)")]
@@ -117,50 +130,6 @@ fn main() {
     }
 }
 
-fn wake_at(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
-    let time = NaiveTime::parse_from_str(text.trim(), "%H:%M")
-        .with_context(|| format!("wake time {text:?} is not HH:MM"))?;
-    let today = now.date_naive();
-    let scheduled = Local.from_local_datetime(&today.and_time(time));
-    if let Some(wake) = scheduled
-        .earliest()
-        .filter(|wake| *wake > now)
-        .or_else(|| scheduled.latest().filter(|wake| *wake > now))
-    {
-        return Ok(wake);
-    }
-    if scheduled.earliest().is_none() && time > now.time() {
-        bail!("that wake time does not exist today");
-    }
-    let tomorrow = today.succ_opt().context("wake date is out of range")?;
-    Local
-        .from_local_datetime(&tomorrow.and_time(time))
-        .earliest()
-        .context("that wake time does not exist tomorrow")
-}
-
-fn resolve_schedule(
-    at: Option<&str>,
-    for_: Option<&str>,
-    until: Option<&str>,
-    now: DateTime<Local>,
-) -> Result<(Option<DateTime<Local>>, DateTime<Local>)> {
-    let start_at = at.map(|t| wake_at(t, now)).transpose()?;
-    let anchor = start_at.unwrap_or(now);
-    let wake = match (for_, until) {
-        (Some(d), _) => {
-            let d = util::parse_duration(d).context("--for takes a duration like 6h or 90m")?;
-            let d = chrono::Duration::from_std(d).context("--for duration is too large")?;
-            anchor
-                .checked_add_signed(d)
-                .context("--for duration is too large")?
-        }
-        (None, Some(t)) => wake_at(t, anchor)?,
-        (None, None) => wake_at("08:00", anchor)?,
-    };
-    Ok((start_at, wake))
-}
-
 fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = given {
         return Ok(p);
@@ -186,24 +155,35 @@ fn real_main(cli: Cli) -> Result<()> {
             for_,
             agents,
             max_tasks,
+            run_minutes,
+            reserve,
             dry_run,
             out,
         } => {
+            if let Some(r) = reserve
+                && !(0.0..=100.0).contains(&r)
+            {
+                bail!("--reserve must be between 0 and 100");
+            }
             let now = Local::now();
             let until_eff = until.or_else(|| cfg.wake.clone());
-            let (start_at, wake) =
-                resolve_schedule(at.as_deref(), for_.as_deref(), until_eff.as_deref(), now)?;
+            let sched = schedule::Schedule::resolve(
+                at.as_deref(),
+                for_.as_deref(),
+                until_eff.as_deref(),
+                run_minutes.or(cfg.run_minutes).unwrap_or(90),
+                cfg.retry_minutes.unwrap_or(45),
+                now,
+            )?;
             let opts = night::Options {
                 prompt,
-                start_at,
-                wake,
+                schedule: sched,
                 only_agents: agents,
+                reserve_override: reserve,
                 dry_run,
                 out: out.unwrap_or_else(|| cfg.out_dir()),
                 max_tasks: max_tasks.or(cfg.max_tasks).unwrap_or(6),
                 first_pick: cfg.first_pick.unwrap_or(3),
-                run_minutes: cfg.run_minutes.unwrap_or(90),
-                retry_minutes: cfg.retry_minutes.unwrap_or(45),
                 picker: cfg.picker.clone(),
                 save_at: cfg.save_at_percent.unwrap_or(1.0),
             };
@@ -276,8 +256,16 @@ fn real_main(cli: Cli) -> Result<()> {
             }
             let queued = std::fs::read_to_string(night::queue_path()).unwrap_or_default();
             let n = queued.lines().filter(|l| l.starts_with("- ")).count();
-            if n > 0 {
-                println!("\n{} {n} pinned for tonight", ui::moon("☾"));
+            let remembered = tasks::load_history().len();
+            if n > 0 || remembered > 0 {
+                let mut parts = Vec::new();
+                if n > 0 {
+                    parts.push(format!("{n} pinned for tonight"));
+                }
+                if remembered > 0 {
+                    parts.push(format!("{remembered} finished ideas remembered"));
+                }
+                println!("\n{} {}", ui::moon("☾"), parts.join(" · "));
             }
             Ok(())
         }
@@ -325,36 +313,5 @@ fn real_main(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod wake_tests {
-    use super::*;
-
-    #[test]
-    fn next_day_keeps_the_requested_local_clock_time() {
-        for (month, day) in [(3, 7), (10, 31)] {
-            let now = Local
-                .with_ymd_and_hms(2026, month, day, 23, 30, 0)
-                .single()
-                .unwrap();
-            let wake = wake_at("07:30", now).unwrap();
-            assert_eq!(wake.date_naive(), now.date_naive().succ_opt().unwrap());
-            assert_eq!(wake.time(), NaiveTime::from_hms_opt(7, 30, 0).unwrap());
-        }
-    }
-
-    #[test]
-    fn start_at_anchors_for_and_until_times() {
-        let now = Local.with_ymd_and_hms(2026, 12, 8, 22, 30, 0).unwrap();
-        let (start_at, wake) = resolve_schedule(Some("01:00"), Some("6h"), None, now).unwrap();
-        let expected_start = Local.with_ymd_and_hms(2026, 12, 9, 1, 0, 0).unwrap();
-        assert_eq!(start_at, Some(expected_start));
-        assert_eq!(wake, Local.with_ymd_and_hms(2026, 12, 9, 7, 0, 0).unwrap());
-
-        let (start_at2, wake2) = resolve_schedule(Some("01:00"), None, Some("08:00"), now).unwrap();
-        assert_eq!(start_at2, Some(expected_start));
-        assert_eq!(wake2, Local.with_ymd_and_hms(2026, 12, 9, 8, 0, 0).unwrap());
     }
 }

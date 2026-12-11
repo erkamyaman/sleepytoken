@@ -373,20 +373,31 @@ pub fn agy_json(text: &str, model: Option<&str>, now: DateTime<Local>) -> Option
 pub fn usage_line(agent: &crate::agents::Agent, usage: &Usage) -> String {
     let now = Local::now();
     if let Some(until) = usage.blocked_until.filter(|u| *u > now) {
+        let wait = crate::schedule::format_span(until - now);
         return format!(
             "{} {}",
             crate::ui::bar(Some(0.0), 12),
-            crate::ui::moon(&format!("at its limit until {}", until.format("%H:%M")))
+            crate::ui::moon(&format!(
+                "at its limit until {} (in {wait})",
+                until.format("%H:%M")
+            ))
         );
     }
     match usage.left_percent {
         Some(left) => {
             let mut s = format!("{} {:>3.0}% left", crate::ui::bar(Some(left), 12), left);
             if let Some(r) = usage.resets_at {
-                s.push_str(&crate::ui::dim(&format!(" · resets {}", r.format("%H:%M"))));
+                let wait = crate::schedule::format_span(r - now);
+                s.push_str(&crate::ui::dim(&format!(
+                    " · resets {} (in {wait})",
+                    r.format("%H:%M")
+                )));
             }
             if let Some(w) = usage.weekly_left_percent {
                 s.push_str(&crate::ui::dim(&format!(" · week {w:.0}% left")));
+            }
+            if let Some(reserve) = agent.reserve_percent.filter(|r| *r > 0.0) {
+                s.push_str(&crate::ui::dim(&format!(" · reserve {reserve:.0}%")));
             }
             s
         }
