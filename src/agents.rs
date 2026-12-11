@@ -176,7 +176,7 @@ const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "droid",
-        command: &["droid", "exec", "--auto", "high", "{prompt}"],
+        command: &["droid", "exec", "--auto", "medium", "{prompt}"],
         limits: &[],
         sessions: &[("~/.factory/sessions", &["jsonl"], None)],
         usage: UsageKind::None,
@@ -184,14 +184,14 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "amp",
         command: &["amp", "--dangerously-allow-all", "-x", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)used up your usage balance"],
         sessions: &[],
         usage: UsageKind::None,
     },
     Builtin {
         name: "goose",
         command: &["goose", "run", "-t", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)credits exhausted"],
         sessions: &[("~/.local/share/goose/sessions", &["jsonl"], None)],
         usage: UsageKind::None,
     },
