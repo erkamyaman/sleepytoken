@@ -261,7 +261,7 @@ mod tests {
     }
 
     #[test]
-    fn droid_runs_at_medium_autonomy_so_git_push_stays_blocked() {
+    fn droid_runs_at_medium_autonomy() {
         let agents = crate::agents::all(&crate::config::Config::default());
         let droid = agents.iter().find(|a| a.name == "droid").unwrap();
         let at = droid.command.iter().position(|a| a == "--auto").unwrap();

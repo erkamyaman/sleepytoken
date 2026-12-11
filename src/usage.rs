@@ -213,16 +213,27 @@ fn message_text(value: &Value) -> String {
 
 /// Gemini CLI keeps no quota or reset time on disk (the numbers come from the API when you run /stats), but it does
 /// record every model reply with a timestamp in its session files. With the daily request limit of your account
-/// (`daily_requests`, e.g. 1000 for a Google login) the replies of the last 24 hours give an estimate of what is left.
+/// (`daily_requests`) the replies of the last 24 hours give an estimate of what is left.
 fn gemini(agent: &Agent) -> Usage {
     let Some(limit) = agent.daily_requests.filter(|l| *l > 0) else {
         return Usage::default();
     };
     let since = Local::now() - chrono::Duration::hours(24);
     let mut seen = HashSet::new();
+    // A session file that can't be read would count as zero replies and overstate what is left, so then give no estimate.
+    let unread = || Usage {
+        note: Some("could not read every Gemini session file, so no estimate".into()),
+        ..Usage::default()
+    };
     for dir in &agent.sessions {
         let root = util::expand(&dir.dir);
-        for entry in WalkDir::new(&root).max_depth(6).into_iter().flatten() {
+        if !root.exists() {
+            continue;
+        }
+        for entry in WalkDir::new(&root).max_depth(6) {
+            let Ok(entry) = entry else {
+                return unread();
+            };
             let path = entry.path();
             let is_session = path
                 .extension()
@@ -232,9 +243,10 @@ fn gemini(agent: &Agent) -> Usage {
             if !is_session || !util::modified_within(path, 2) {
                 continue;
             }
-            if let Some(text) = util::read_text(path, 64 * 1024 * 1024) {
-                gemini_replies(&text, &path.to_string_lossy(), since, &mut seen);
-            }
+            let Some(text) = util::read_text(path, 64 * 1024 * 1024) else {
+                return unread();
+            };
+            gemini_replies(&text, &path.to_string_lossy(), since, &mut seen);
         }
     }
     gemini_usage(seen.len() as u64, limit)
@@ -868,5 +880,10 @@ not json
                 .left_percent
                 .is_none()
         );
+        // a session that can't be read gives no estimate rather than too much left
+        std::fs::create_dir(chats.join("session-2.json")).unwrap();
+        let usage = gemini(&gemini_agent(dir.path(), Some(100)));
+        assert!(usage.left_percent.is_none());
+        assert!(usage.note.unwrap().contains("could not read"));
     }
 }
