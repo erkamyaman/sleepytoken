@@ -194,10 +194,7 @@ fn real_main(cli: Cli) -> Result<()> {
     let cfg = config::Config::load(cli.config.as_deref())?;
     match cli.command {
         Cmd::Init { .. } => unreachable!(),
-        Cmd::Config => {
-            init::run_show(&cfg, cli.config.as_deref());
-            Ok(())
-        }
+        Cmd::Config => init::run_show(&cfg, cli.config.as_deref()),
         Cmd::Run {
             prompt,
             at,

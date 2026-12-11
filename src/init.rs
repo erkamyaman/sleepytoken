@@ -1,5 +1,7 @@
-use std::io::{IsTerminal, Write};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result, bail};
 use chrono::NaiveTime;
@@ -9,15 +11,18 @@ use crate::config::Config;
 use crate::ui;
 use crate::util;
 
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
 #[derive(Debug, Clone)]
 pub struct DetectedAgent {
     pub name: String,
     pub has_usage: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Probe {
     pub agents: Vec<DetectedAgent>,
+    pub markdown_dirs: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -37,6 +42,11 @@ impl Default for InitAnswers {
     }
 }
 
+pub fn validate_wake(raw: &str) -> Result<NaiveTime> {
+    NaiveTime::parse_from_str(raw.trim(), "%H:%M")
+        .with_context(|| format!("wake time {raw:?} is not HH:MM"))
+}
+
 pub fn probe_env() -> Probe {
     let agents = agents::all(&Config::default())
         .into_iter()
@@ -46,7 +56,20 @@ pub fn probe_env() -> Probe {
             has_usage: a.usage != UsageKind::None,
         })
         .collect();
-    Probe { agents }
+    let markdown_dirs = [
+        "~/notes",
+        "~/Notes",
+        "~/Documents/notes",
+        "~/Documents/Notes",
+    ]
+    .into_iter()
+    .filter(|candidate| util::expand(candidate).is_dir())
+    .map(String::from)
+    .collect();
+    Probe {
+        agents,
+        markdown_dirs,
+    }
 }
 
 fn toml_string(value: &str) -> String {
@@ -76,7 +99,12 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
     out.push_str("\n[sources]\n");
     out.push_str("# only = [\"markdown\", \"claude\", \"codex\"]\n");
     out.push_str("# skip = [\"apple-notes\", \"apple-reminders\"]\n");
-    out.push_str("# markdown = [\"~/notes\"]\n");
+    if probe.markdown_dirs.is_empty() {
+        out.push_str("# markdown = [\"~/notes\"]\n");
+    } else {
+        let items: Vec<String> = probe.markdown_dirs.iter().map(|d| toml_string(d)).collect();
+        out.push_str(&format!("markdown = [{}]\n", items.join(", ")));
+    }
     out.push_str("# repos = [\"~/code\"]\n");
 
     let usage_agents: Vec<&DetectedAgent> = probe.agents.iter().filter(|a| a.has_usage).collect();
@@ -118,8 +146,7 @@ fn prompt_line(label: &str, default: &str) -> Result<String> {
 
 fn collect_answers() -> Result<InitAnswers> {
     let wake = prompt_line("Wake time (HH:MM)", "08:00")?;
-    NaiveTime::parse_from_str(wake.trim(), "%H:%M")
-        .with_context(|| format!("wake time {wake:?} is not HH:MM"))?;
+    validate_wake(&wake)?;
     let reserve_raw = prompt_line("Morning budget reserve % (0 to disable)", "20")?;
     let reserve: f64 = reserve_raw
         .parse()
@@ -143,6 +170,54 @@ pub fn default_config_path(explicit: Option<&Path>) -> PathBuf {
     }
 }
 
+fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    if !force {
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                bail!(
+                    "config already exists at {} (pass --force to overwrite)",
+                    util::tilde(path)
+                );
+            }
+            Err(err) => return Err(err.into()),
+        };
+        file.write_all(rendered.as_bytes())?;
+        file.flush()?;
+        return Ok(());
+    }
+
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".sleepytoken-config-{}-{seq}.tmp",
+        std::process::id()
+    ));
+    let write_res = (|| -> Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        file.write_all(rendered.as_bytes())?;
+        file.flush()?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.into());
+    }
+    Ok(())
+}
+
 pub fn run_init(path: &Path, yes: bool, force: bool) -> Result<()> {
     if path.exists() && !force {
         bail!(
@@ -159,83 +234,122 @@ pub fn run_init(path: &Path, yes: bool, force: bool) -> Result<()> {
             let names: Vec<&str> = probe.agents.iter().map(|a| a.name.as_str()).collect();
             ui::step(&format!("found agents: {}", names.join(", ")));
         }
+        if !probe.markdown_dirs.is_empty() {
+            ui::step(&format!("found notes: {}", probe.markdown_dirs.join(", ")));
+        }
         collect_answers()?
     } else {
         InitAnswers::default()
     };
     let rendered = render_config(&probe, &answers);
     let _: Config = toml::from_str(&rendered).context("generated config failed validation")?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(path, rendered)?;
+    write_config_file(path, &rendered, force)?;
     ui::ok(&format!("wrote {}", util::tilde(path)));
     Ok(())
 }
 
-pub fn run_show(cfg: &Config, explicit: Option<&Path>) {
+pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
+    let wake = cfg.wake.as_deref().unwrap_or("08:00");
+    validate_wake(wake)?;
+
     let path = default_config_path(explicit);
-    ui::banner(env!("CARGO_PKG_VERSION"));
     let state = if path.is_file() {
         "loaded"
     } else {
         "not found (using defaults)"
     };
-    println!(
+    let mut lines = Vec::new();
+    lines.push(format!(
         "  {} {} {}",
         ui::bold("config"),
         util::tilde(&path),
         ui::dim(&format!("· {state}"))
-    );
-    println!(
+    ));
+    lines.push(format!("  {} {wake}", ui::bold("wake  ")));
+    lines.push(format!(
         "  {} {}",
-        ui::bold("wake  "),
-        cfg.wake.as_deref().unwrap_or("08:00")
-    );
-    println!("  {} {}", ui::bold("out   "), util::tilde(&cfg.out_dir()));
-    println!(
-        "  {} {} tasks (first pick {}) · {}m/run · {}m retry · save at {:.0}%",
+        ui::bold("out   "),
+        util::tilde(&cfg.out_dir())
+    ));
+    lines.push(format!(
+        "  {} {} tasks (first pick {}) · {}m/run · {}m retry · {}d window · save at {}%",
         ui::bold("budget"),
         cfg.max_tasks.unwrap_or(6),
         cfg.first_pick.unwrap_or(3),
         cfg.run_minutes.unwrap_or(90),
         cfg.retry_minutes.unwrap_or(45),
+        cfg.days(),
         cfg.save_at_percent.unwrap_or(1.0),
-    );
-    if let Some(url) = &cfg.notify_url {
-        println!("  {} {url}", ui::bold("notify"));
+    ));
+    if let Some(picker) = &cfg.picker {
+        lines.push(format!("  {} {picker}", ui::bold("picker")));
     }
+    if let Some(url) = &cfg.notify_url {
+        lines.push(format!("  {} {url}", ui::bold("notify")));
+    }
+    let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
-        println!("  {} only: {}", ui::bold("source"), only.join(", "));
-    } else if !cfg.sources.skip.is_empty() {
-        println!(
-            "  {} skip: {}",
+        source_parts.push(format!("only: {}", only.join(", ")));
+    }
+    if !cfg.sources.skip.is_empty() {
+        source_parts.push(format!("skip: {}", cfg.sources.skip.join(", ")));
+    }
+    if !cfg.sources.markdown.is_empty() {
+        source_parts.push(format!("markdown: {}", cfg.sources.markdown.join(", ")));
+    }
+    if !cfg.sources.org.is_empty() {
+        source_parts.push(format!("org: {}", cfg.sources.org.join(", ")));
+    }
+    if !cfg.sources.repos.is_empty() {
+        source_parts.push(format!("repos: {}", cfg.sources.repos.join(", ")));
+    }
+    if !source_parts.is_empty() {
+        lines.push(format!(
+            "  {} {}",
             ui::bold("source"),
-            cfg.sources.skip.join(", ")
-        );
+            source_parts.join(" · ")
+        ));
     }
     if !cfg.agents.is_empty() {
-        println!();
+        lines.push(String::new());
         for (name, over) in &cfg.agents {
             let mut notes = Vec::new();
             if over.enabled == Some(false) {
                 notes.push("disabled".to_string());
             }
             if let Some(r) = over.reserve_percent {
-                notes.push(format!("reserve {r:.0}%"));
+                notes.push(format!("reserve {r}%"));
             }
             if over.command.is_some() {
                 notes.push("custom command".to_string());
             }
+            if let Some(sessions) = &over.sessions
+                && !sessions.is_empty()
+            {
+                notes.push(format!("sessions: {}", sessions.join(", ")));
+            }
+            if let Some(patterns) = &over.limit_patterns
+                && !patterns.is_empty()
+            {
+                notes.push(format!("{} limit pattern(s)", patterns.len()));
+            }
             if !notes.is_empty() {
-                println!(
+                lines.push(format!(
                     "  {} {}",
                     ui::bold(&format!("{name:<8}")),
                     ui::dim(&notes.join(" · "))
-                );
+                ));
             }
         }
     }
+    Ok(lines.join("\n"))
+}
+
+pub fn run_show(cfg: &Config, explicit: Option<&Path>) -> Result<()> {
+    let body = format_show(cfg, explicit)?;
+    ui::banner(env!("CARGO_PKG_VERSION"));
+    println!("{body}");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -259,6 +373,7 @@ mod tests {
                     has_usage: false,
                 },
             ],
+            markdown_dirs: vec!["~/notes".into()],
         };
         let answers = InitAnswers {
             wake: "07:30".into(),
@@ -272,9 +387,42 @@ mod tests {
             cfg.notify_url.as_deref(),
             Some("https://ntfy.sh/test-topic")
         );
+        assert_eq!(cfg.sources.markdown, vec!["~/notes"]);
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(25.0));
         assert_eq!(cfg.agents["claude"].reserve_percent, Some(25.0));
         assert!(!cfg.agents.contains_key("gemini"));
+    }
+
+    #[test]
+    fn format_show_validates_wake_and_surfaces_effective_fields() {
+        let bad: Config = toml::from_str("wake = \"not-a-time\"\n").unwrap();
+        assert!(format_show(&bad, None).is_err());
+
+        let cfg: Config = toml::from_str(
+            r#"
+wake = "07:30"
+days = 14
+save_at_percent = 0.5
+[sources]
+only = ["markdown", "org"]
+skip = ["org"]
+markdown = ["~/private-notes"]
+[agents.codex]
+reserve_percent = 12.5
+sessions = ["~/.codex/custom"]
+limit_patterns = ["custom limit"]
+"#,
+        )
+        .unwrap();
+        let out = format_show(&cfg, None).unwrap();
+        assert!(out.contains("14d window"));
+        assert!(out.contains("save at 0.5%"));
+        assert!(out.contains("only: markdown, org"));
+        assert!(out.contains("skip: org"));
+        assert!(out.contains("markdown: ~/private-notes"));
+        assert!(out.contains("reserve 12.5%"));
+        assert!(out.contains("sessions: ~/.codex/custom"));
+        assert!(out.contains("1 limit pattern(s)"));
     }
 
     #[test]
