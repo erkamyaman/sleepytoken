@@ -227,8 +227,10 @@ fn gemini(agent: &Agent) -> Usage {
     };
     for dir in &agent.sessions {
         let root = util::expand(&dir.dir);
-        if !root.exists() {
-            continue;
+        match std::fs::metadata(&root) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return unread(),
         }
         for entry in WalkDir::new(&root).max_depth(6) {
             let Ok(entry) = entry else {
@@ -240,7 +242,13 @@ fn gemini(agent: &Agent) -> Usage {
                 .and_then(|e| e.to_str())
                 .is_some_and(|e| e == "json" || e == "jsonl")
                 && path.components().any(|c| c.as_os_str() == "chats");
-            if !is_session || !util::modified_within(path, 2) {
+            if !is_session {
+                continue;
+            }
+            let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+                return unread();
+            };
+            if DateTime::<Local>::from(modified) < Local::now() - chrono::Duration::days(2) {
                 continue;
             }
             let Some(text) = util::read_text(path, 64 * 1024 * 1024) else {
