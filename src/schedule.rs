@@ -45,8 +45,15 @@ impl Schedule {
         if run_minutes == 0 {
             bail!("--run-minutes must be at least 1");
         }
+        let run_dur = i64::try_from(run_minutes)
+            .ok()
+            .and_then(Duration::try_minutes)
+            .context("--run-minutes is too large")?;
         let start_at = at.map(|t| wake_at(t, now)).transpose()?;
         let anchor = start_at.unwrap_or(now);
+        anchor
+            .checked_add_signed(run_dur)
+            .context("--run-minutes is too large")?;
         let wake = match (for_, until) {
             (Some(d), _) => {
                 let d = util::parse_duration(d).context("--for takes a duration like 6h or 90m")?;
@@ -71,11 +78,13 @@ impl Schedule {
     }
 
     pub fn run_deadline(&self, started: DateTime<Local>) -> (DateTime<Local>, bool) {
-        let cap = started + Duration::minutes(self.run_minutes as i64);
-        if self.wake < cap {
-            (self.wake, true)
-        } else {
-            (cap, false)
+        let cap = i64::try_from(self.run_minutes)
+            .ok()
+            .and_then(Duration::try_minutes)
+            .and_then(|d| started.checked_add_signed(d));
+        match cap {
+            Some(cap) if cap <= self.wake => (cap, false),
+            _ => (self.wake, true),
         }
     }
 
@@ -157,6 +166,16 @@ mod tests {
         assert_eq!(format_span(Duration::minutes(45)), "45m");
         assert_eq!(format_span(Duration::minutes(135)), "2h 15m");
         assert_eq!(format_span(Duration::hours(9)), "9h 0m");
+    }
+
+    #[test]
+    fn resolve_rejects_overflowing_run_minutes() {
+        let now = Local.with_ymd_and_hms(2026, 12, 8, 22, 30, 0).unwrap();
+        assert!(Schedule::resolve(None, None, Some("08:00"), 0, 45, now).is_err());
+        assert!(
+            Schedule::resolve(None, None, Some("08:00"), 153_722_867_280_913, 45, now).is_err()
+        );
+        assert!(Schedule::resolve(None, None, Some("08:00"), u64::MAX, 45, now).is_err());
     }
 
     #[test]

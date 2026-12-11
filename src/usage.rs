@@ -372,49 +372,80 @@ pub fn agy_json(text: &str, model: Option<&str>, now: DateTime<Local>) -> Option
 
 pub fn usage_line(agent: &crate::agents::Agent, usage: &Usage) -> String {
     let now = Local::now();
-    if let Some(until) = usage.blocked_until.filter(|u| *u > now) {
+    let mut s = if let Some(until) = usage.blocked_until.filter(|u| *u > now) {
         let wait = crate::schedule::format_span(until - now);
-        return format!(
+        format!(
             "{} {}",
             crate::ui::bar(Some(0.0), 12),
             crate::ui::moon(&format!(
                 "at its limit until {} (in {wait})",
                 until.format("%H:%M")
             ))
-        );
-    }
-    match usage.left_percent {
-        Some(left) => {
-            let mut s = format!("{} {:>3.0}% left", crate::ui::bar(Some(left), 12), left);
-            if let Some(r) = usage.resets_at {
-                let wait = crate::schedule::format_span(r - now);
-                s.push_str(&crate::ui::dim(&format!(
-                    " · resets {} (in {wait})",
-                    r.format("%H:%M")
-                )));
+        )
+    } else {
+        match usage.left_percent {
+            Some(left) => {
+                let mut line = format!("{} {:>3.0}% left", crate::ui::bar(Some(left), 12), left);
+                if let Some(r) = usage.resets_at {
+                    let wait = crate::schedule::format_span(r - now);
+                    line.push_str(&crate::ui::dim(&format!(
+                        " · resets {} (in {wait})",
+                        r.format("%H:%M")
+                    )));
+                }
+                if let Some(w) = usage.weekly_left_percent {
+                    line.push_str(&crate::ui::dim(&format!(" · week {w:.0}% left")));
+                }
+                line
             }
-            if let Some(w) = usage.weekly_left_percent {
-                s.push_str(&crate::ui::dim(&format!(" · week {w:.0}% left")));
-            }
-            if let Some(reserve) = agent.reserve_percent.filter(|r| *r > 0.0) {
-                s.push_str(&crate::ui::dim(&format!(" · reserve {reserve:.0}%")));
-            }
-            s
+            None => format!(
+                "{} {}",
+                crate::ui::dim("············"),
+                crate::ui::dim(&format!(
+                    "no usage report · runs until {} says stop",
+                    agent.name
+                ))
+            ),
         }
-        None => format!(
-            "{} {}",
-            crate::ui::dim("············"),
-            crate::ui::dim(&format!(
-                "no usage report · runs until {} says stop",
-                agent.name
-            ))
-        ),
+    };
+    if let Some(reserve) = agent.reserve_percent.filter(|r| *r > 0.0) {
+        s.push_str(&crate::ui::dim(&format!(" · reserve {reserve:.0}%")));
     }
+    s
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn usage_line_shows_reserve_across_blocked_and_unavailable_branches() {
+        let mut agent = Agent {
+            name: "codex".into(),
+            path: None,
+            command: vec![],
+            usage: UsageKind::Codex,
+            limit_patterns: vec![],
+            sessions: vec![],
+            reserve_percent: Some(25.0),
+        };
+        let blocked = Usage {
+            left_percent: Some(0.0),
+            blocked_until: Some(Local::now() + chrono::Duration::minutes(45)),
+            ..Usage::default()
+        };
+        let blocked_line = usage_line(&agent, &blocked);
+        assert!(blocked_line.contains("at its limit until"));
+        assert!(blocked_line.contains("reserve 25%"));
+
+        let unavailable = Usage::default();
+        let unavail_line = usage_line(&agent, &unavailable);
+        assert!(unavail_line.contains("no usage report"));
+        assert!(unavail_line.contains("reserve 25%"));
+
+        agent.reserve_percent = Some(0.0);
+        assert!(!usage_line(&agent, &unavailable).contains("reserve"));
+    }
 
     #[test]
     fn reads_codex_rate_limits() {
