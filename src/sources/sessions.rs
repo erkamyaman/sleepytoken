@@ -41,8 +41,13 @@ pub fn read_agent(agent: &Agent, days: u32, skip_under: &Path) -> (Vec<Item>, us
             if !ext_ok || !entry.file_type().is_file() {
                 continue;
             }
-            // Folder filters like "/chats/" are written with `/`; Windows paths use `\`.
-            let shown = path.to_string_lossy().replace('\\', "/");
+            // Folder filters like "/chats/" are written with `/`; Windows paths use `\`. Elsewhere a
+            // `\` is part of a name, so it stays.
+            let shown = if cfg!(windows) {
+                path.to_string_lossy().replace('\\', "/")
+            } else {
+                path.to_string_lossy().into_owned()
+            };
             if shown.contains("/subagents/") {
                 continue;
             }
