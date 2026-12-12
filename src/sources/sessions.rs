@@ -437,6 +437,7 @@ mod tests {
             }],
             usage: crate::agents::UsageKind::None,
             reserve_percent: None,
+            daily_requests: None,
             path: None,
         };
         let elsewhere = root.path().join("nights");
