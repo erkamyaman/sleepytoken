@@ -12,7 +12,8 @@ fn oversized_run_duration_is_a_cli_error() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{value}: {stderr}");
-        assert!(stdout.contains("--for"), "{value}: {stdout}");
+        assert!(stderr.contains("--for"), "{value}: {stderr}");
+        assert!(stdout.is_empty(), "{value}: {stdout}");
         assert!(!stderr.contains("panicked"), "{value}: {stderr}");
     }
 }

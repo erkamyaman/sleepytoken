@@ -41,7 +41,13 @@ pub fn read_agent(agent: &Agent, days: u32, skip_under: &Path) -> (Vec<Item>, us
             if !ext_ok || !entry.file_type().is_file() {
                 continue;
             }
-            let shown = path.to_string_lossy();
+            // Folder filters like "/chats/" are written with `/`; Windows paths use `\`. Elsewhere a
+            // `\` is part of a name, so it stays.
+            let shown = if cfg!(windows) {
+                path.to_string_lossy().replace('\\', "/")
+            } else {
+                path.to_string_lossy().into_owned()
+            };
             if shown.contains("/subagents/") {
                 continue;
             }
@@ -407,6 +413,40 @@ mod tests {
             s.last_assistant.as_deref(),
             Some("Done, created index.html.")
         );
+    }
+
+    #[test]
+    fn folder_filters_match_on_every_platform() {
+        let root = tempfile::tempdir().unwrap();
+        let chat = r#"{"sessionId":"s","messages":[{"type":"user","content":"make a small landing page for my app"}]}"#;
+        for dir in ["proj/chats", "proj/logs", "proj/subagents/chats"] {
+            let dir = dir
+                .split('/')
+                .fold(root.path().to_path_buf(), |p, part| p.join(part));
+            std::fs::create_dir_all(&dir).unwrap();
+            write(&dir, "s.json", chat);
+        }
+        let agent = Agent {
+            name: "gemini".into(),
+            command: vec![],
+            limit_patterns: vec![],
+            sessions: vec![crate::agents::SessionDir {
+                dir: root.path().display().to_string(),
+                exts: vec!["json".into()],
+                contains: Some("/chats/".into()),
+            }],
+            usage: crate::agents::UsageKind::None,
+            reserve_percent: None,
+            daily_requests: None,
+            path: None,
+        };
+        let elsewhere = root.path().join("nights");
+        let (items, files) = read_agent(&agent, 21, &elsewhere);
+        assert_eq!(
+            files, 1,
+            "only proj/chats/s.json is a chat outside subagents"
+        );
+        assert!(items[0].location.contains("chats"));
     }
 
     #[test]
