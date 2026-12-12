@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Markdown notes: a heading underlined with `===` or `---`, like `Ideas` over `-----`, is read like `## Ideas`, so the list under it is listed. Before, those ideas were skipped. A `---` after a blank line is still a rule (#118).
 - An agent ended by a signal is reported as `killed by signal 9` instead of `exit -1` (on Unix), and an agent that printed nothing no longer leaves a trailing `: ` after `exit 3` (#108).
 - Markdown notes: a task cancelled as `- [-]`, the way Obsidian writes it, is skipped like a done `[x]` box, also with `+` and `1.` list markers. Before, under a heading like *Ideas* it was listed as an idea, box and all (#94).
 - A wait in fractional seconds, like Gemini's `Please retry in 15.002899939s.`, is now read and rounded up to whole seconds, so the agent waits 16 seconds instead of the default 45 minutes (#107).
