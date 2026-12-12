@@ -536,7 +536,11 @@ daily_requests = 0
     #[test]
     fn format_show_flags_a_notify_url_that_will_be_ignored() {
         let cfg: Config = toml::from_str("notify_url = \"ntfy.sh/my-sleepytoken\"\n").unwrap();
-        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        let mut out = ui::shown(&format_show(&cfg, None).unwrap());
+        while let Some(start) = out.find('\x1b') {
+            let end = start + out[start..].find('m').unwrap();
+            out.replace_range(start..=end, "");
+        }
         assert!(
             out.contains("ntfy.sh/my-sleepytoken (ignored: needs https:// or http://)"),
             "{out}"
