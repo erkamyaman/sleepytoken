@@ -15,6 +15,10 @@ Your AI usage resets at 3am with 40% still unused. sleepytoken spends it. It rea
   <a href="https://github.com/erkamyaman/sleepytoken"><img src="https://img.shields.io/github/stars/erkamyaman/sleepytoken?style=social" alt="GitHub stars"></a>
 </p>
 
+<p align="center">
+  <a href="https://trendshift.io/repositories/403871?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-403871" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/403871/daily?language=Rust" alt="erkamyaman%2Fsleepytoken | Trendshift" width="250" height="55"/></a>
+</p>
+
 <p align="center"><b><a href="#quick-start">Install</a></b> · <a href="https://github.com/erkamyaman/sleepytoken/releases">Releases</a> · <a href="#works-with">Agents</a> · <a href="#where-the-ideas-come-from">Idea sources</a> · <a href="#safety">Safety</a><br>
 Made in Türkiye 🇹🇷 by <a href="https://github.com/erkamyaman">erKam Yaman</a> · <a href="https://github.com/sponsors/erkamyaman">❤️ Sponsor me</a></p>
 
@@ -138,9 +142,10 @@ its notes, and the agent comes back when its window resets, if that is before yo
 | Source | What it reads |
 | --- | --- |
 | Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
-| Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps*, in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` in your repositories |
+| Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps*, in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` / `BACKLOG.md` / `NOTES.md` / `PLAN.md` in your repositories |
 | Org notes | every `.org` file in your org folders (up to 8 levels deep, files up to 4 MiB): open entries using each file's own `#+TODO:` keywords (so custom states like NEXT, WAIT or SOMEDAY work as is), open checkboxes and `Idea:` lines, and plain headings edited recently, as note snippets. REF, REFERENCE, NOTE and NOTES entries count as notes, not tasks. Skipped: done entries and their children, `COMMENT` and `:ARCHIVE:` subtrees, files tagged `#+FILETAGS: :ARCHIVE:`, `archive.org` and `*_archive.org` files and `archive/` folders found in org folders (a file you list by name in `sources.org` is always read) |
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
+| Apple Reminders | open reminders from every list (title and notes), skipping reminders that were due in the past week |
 | Your repositories | `TODO:` and `FIXME:` comments in repositories you committed to recently, and aider's chat history |
 | GitHub | open issues assigned to you or opened by you (`gh`) |
 | Notion, Linear, Jira | recent pages and your open issues, when `NOTION_TOKEN`, `LINEAR_API_KEY` or `JIRA_URL` + `JIRA_EMAIL` + `JIRA_API_TOKEN` are set |
@@ -183,10 +188,12 @@ next night (`sleepytoken pin "continue <folder>"`), or throw it away.
 | `sleepytoken pin <text>` | queue something for the next night |
 | `sleepytoken report` | the latest morning report |
 | `sleepytoken replay` | play a night back in a few seconds (`--seconds 20`), made for screen recordings |
+| `sleepytoken init` | create a starter `~/.sleepytoken/config.toml` tailored to installed agents (`--yes` for no questions, `--force` to overwrite) |
+| `sleepytoken config` | validate and print the active configuration |
 
 ## Config
 
-Optional, in `~/.sleepytoken/config.toml`:
+Optional, in `~/.sleepytoken/config.toml` (run `sleepytoken init` to create a starter file, and `sleepytoken config` to check and print the active configuration):
 
 ```toml
 wake = "07:30"        # default wake time

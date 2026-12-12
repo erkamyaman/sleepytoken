@@ -332,6 +332,11 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
             if over.enabled == Some(false) {
                 notes.push("disabled".to_string());
             }
+            if let Some(daily) = over.daily_requests
+                && daily > 0
+            {
+                notes.push(format!("{daily} requests/day"));
+            }
             if let Some(r) = over.reserve_percent {
                 notes.push(format!("reserve {r}%"));
             }
@@ -451,6 +456,10 @@ markdown = ["~/private-notes"]
 reserve_percent = 12.5
 sessions = ["~/.codex/custom"]
 limit_patterns = ["custom limit"]
+[agents.gemini]
+daily_requests = 1000
+[agents.qwen]
+daily_requests = 0
 "#,
         )
         .unwrap();
@@ -463,6 +472,8 @@ limit_patterns = ["custom limit"]
         assert!(out.contains("reserve 12.5%"));
         assert!(out.contains("sessions: ~/.codex/custom"));
         assert!(out.contains("1 limit pattern(s)"));
+        assert!(out.contains("1000 requests/day"));
+        assert!(!out.contains("qwen"));
         assert!(!out.contains("ignored"));
     }
 
