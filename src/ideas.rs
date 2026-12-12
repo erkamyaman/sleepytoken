@@ -62,7 +62,7 @@ pub fn starts_like_idea(line: &str) -> bool {
 pub fn idea_heading(heading: &str) -> bool {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(ideas?|todo|to do|next steps?|later|someday|backlog|wishlist|follow[- ]?ups?|not done|open questions?|roadmap|plans?)\b")
+        Regex::new(r"(?i)\b(ideas?|to[- ]?dos?|next steps?|later|someday|backlog|wishlist|follow[- ]?ups?|not done|open questions?|roadmap|plans?)\b")
             .ok()
     })
     .as_ref()
@@ -225,6 +225,10 @@ mod tests {
         assert!(!starts_like_idea("Traces are examined later with the CLI:"));
         assert!(idea_heading("Next steps"));
         assert!(!idea_heading("Breaking Changes"));
+        for heading in ["TODO", "TODOs", "To-do", "To-Do", "To-dos", "To do"] {
+            assert!(idea_heading(heading), "{heading} is not an idea heading");
+        }
+        assert!(!idea_heading("Todoist export"));
     }
 
     #[test]
