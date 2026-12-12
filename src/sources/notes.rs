@@ -81,6 +81,13 @@ fn obsidian_vault_dirs(registry: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// `ideas.md`, `ideas.markdown` and `TODO.MD` are all Markdown notes.
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
+}
+
 pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     let max_age = (cfg.days() * 8).max(60);
     let mut files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
@@ -106,7 +113,7 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             .flatten()
         {
             let p = entry.path();
-            if p.extension().is_some_and(|e| e == "md") && util::modified_within(p, max_age) {
+            if is_markdown(p) && util::modified_within(p, max_age) {
                 files.push((p.to_path_buf(), None));
             }
         }
@@ -369,6 +376,46 @@ mod tests {
         assert_eq!(note_dirs(&cfg).len(), 1);
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
+    }
+
+    #[test]
+    fn markdown_extensions_ignore_case() {
+        for name in ["a.md", "b.markdown", "C.MD", "d.Markdown"] {
+            assert!(is_markdown(Path::new(name)), "{name}");
+        }
+        for name in ["e.txt", "f.mdx", "md", "g.md.bak"] {
+            assert!(!is_markdown(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn markdown_notes_are_read_whatever_their_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("a.md"),
+            "- [ ] Add a weekly digest of finished tasks\n",
+        )
+        .unwrap();
+        std::fs::write(
+            notes.join("b.markdown"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        std::fs::write(
+            notes.join("C.MD"),
+            "- [ ] Write a changelog generator for my notes\n",
+        )
+        .unwrap();
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!(files, 3);
+        assert_eq!(items.len(), 3);
     }
 
     #[test]
