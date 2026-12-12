@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Mutex, Once};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
 
 use crate::agents::{self, Agent};
+use crate::awake::Awake;
 use crate::config::Config;
 use crate::events::Log;
 use crate::ideas::{self, Candidate};
@@ -87,20 +87,6 @@ fn night_dir(out: &Path, date: &str) -> std::io::Result<PathBuf> {
     }
 }
 
-fn keep_awake() {
-    static AWAKE: Once = Once::new();
-    AWAKE.call_once(|| {
-        if cfg!(target_os = "macos") && util::which("caffeinate").is_some() {
-            let _ = Command::new("caffeinate")
-                .args(["-i", "-w", &std::process::id().to_string()])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-        }
-    });
-}
-
 fn sleep_until(when: DateTime<Local>) {
     while Local::now() < when && !runner::stopped() {
         std::thread::sleep(Duration::from_secs(1));
@@ -116,6 +102,7 @@ fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    let mut awake: Option<Awake> = None;
     let now = Local::now();
     if opts.wake <= opts.start_at.unwrap_or(now) {
         bail!("the wake time has already passed");
@@ -131,7 +118,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             ));
         } else {
             let _ = ctrlc::set_handler(runner::request_stop);
-            keep_awake();
+            awake = Some(Awake::new());
             ui::step(&format!(
                 "waiting until {} to start (keeping awake · Ctrl-C cancels)",
                 start_at.format("%a %H:%M")
@@ -210,7 +197,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             );
         }
     }
-    keep_awake();
+    let _awake = awake.unwrap_or_else(Awake::new);
 
     let (items, reports) = sources::collect(cfg, &every);
     let snippets = items.len();
@@ -708,7 +695,9 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             (started + chrono::Duration::minutes(opts.run_minutes as i64)).min(opts.wake);
         let live_usage = matches!(
             agent.usage,
-            crate::agents::UsageKind::Codex | crate::agents::UsageKind::Agy
+            crate::agents::UsageKind::Codex
+                | crate::agents::UsageKind::Agy
+                | crate::agents::UsageKind::Gemini
         );
         let mut last_save = std::time::Instant::now();
         let mut last_check = std::time::Instant::now();
@@ -966,6 +955,7 @@ mod tests {
             sessions: vec![],
             usage: crate::agents::UsageKind::Codex,
             reserve_percent: Some(20.0),
+            daily_requests: None,
             path: None,
         };
         let high = Usage {

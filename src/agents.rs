@@ -8,6 +8,7 @@ pub enum UsageKind {
     Codex,
     Claude,
     Agy,
+    Gemini,
     None,
 }
 
@@ -26,6 +27,7 @@ pub struct Agent {
     pub sessions: Vec<SessionDir>,
     pub usage: UsageKind,
     pub reserve_percent: Option<f64>,
+    pub daily_requests: Option<u64>,
     pub path: Option<PathBuf>,
 }
 
@@ -87,7 +89,7 @@ const BUILTINS: &[Builtin] = &[
         command: &["gemini", "--approval-mode", "yolo", "{prompt}"],
         limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED"],
         sessions: &[("~/.gemini/tmp", &["json"], Some("/chats/"))],
-        usage: UsageKind::None,
+        usage: UsageKind::Gemini,
     },
     Builtin {
         name: "agy",
@@ -159,7 +161,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "opencode",
         command: &["opencode", "run", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)free usage exceeded"],
         sessions: &[(
             "~/.local/share/opencode/storage",
             &["json"],
@@ -176,7 +178,7 @@ const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "droid",
-        command: &["droid", "exec", "--auto", "high", "{prompt}"],
+        command: &["droid", "exec", "--auto", "medium", "{prompt}"],
         limits: &[],
         sessions: &[("~/.factory/sessions", &["jsonl"], None)],
         usage: UsageKind::None,
@@ -184,14 +186,14 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "amp",
         command: &["amp", "--dangerously-allow-all", "-x", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)used up your usage balance"],
         sessions: &[],
         usage: UsageKind::None,
     },
     Builtin {
         name: "goose",
         command: &["goose", "run", "-t", "{prompt}"],
-        limits: &[],
+        limits: &[r"(?i)credits exhausted"],
         sessions: &[("~/.local/share/goose/sessions", &["jsonl"], None)],
         usage: UsageKind::None,
     },
@@ -211,7 +213,7 @@ const BUILTINS: &[Builtin] = &[
             "--message",
             "{prompt}",
         ],
-        limits: &[],
+        limits: &[r"(?i)insufficient credits"],
         sessions: &[],
         usage: UsageKind::None,
     },
@@ -235,6 +237,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                 .collect(),
             usage: b.usage,
             reserve_percent: None,
+            daily_requests: None,
             path: None,
         })
         .collect();
@@ -249,6 +252,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                     sessions: Vec::new(),
                     usage: UsageKind::None,
                     reserve_percent: None,
+                    daily_requests: None,
                     path: None,
                 };
                 apply(&mut agent, over);
@@ -284,6 +288,9 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
     }
     if let Some(reserve) = over.reserve_percent {
         agent.reserve_percent = (reserve > 0.0).then_some(reserve);
+    }
+    if let Some(limit) = over.daily_requests {
+        agent.daily_requests = (limit > 0).then_some(limit);
     }
 }
 

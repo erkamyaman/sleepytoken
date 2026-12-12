@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Copilot CLI: checked its headless command against Copilot CLI 1.0.124 (it is right). Its rate-limit messages "You've hit the rate limit for this model", "You've reached your weekly rate limit" and "Rate limited. Pausing ..." now count as hitting the limit.
+- OpenCode, Qwen Code and Aider: checked their headless commands against OpenCode 1.19.6, Qwen Code 0.29.9 and Aider 0.86.2 (all right). Their limit messages "Free usage exceeded", "Insufficient credits with the API provider" and OpenAI's "exceeded your current quota" now count as hitting the limit.
+- Droid, Amp, Goose and Crush: checked their headless commands (Factory Droid, Amp, Goose, Crush docs and `--help`). Droid now runs at `--auto medium` instead of `high`: `high` also allows force pushes, `medium` blocks them. Medium still allows an ordinary `git push`, so only the prompt asks Droid not to push. Goose "credits exhausted" and Amp "used up your usage balance" now count as hitting the limit; Droid's and Crush's messages already did.
+- Linux and Windows stay awake for the night, as macOS already did: `systemd-inhibit` on Linux (skipped quietly when it is missing) and `SetThreadExecutionState` on Windows. The hold ends with the night or on Ctrl-C.
+- Gemini CLI: set `daily_requests` under `[agents.gemini]` to your account's daily request limit and `status` shows an estimate of what is left, counted from the replies in its session files over the last 24 hours. Gemini stores no quota on disk, so without the setting it still shows no usage report.
 - Windows: when a run's time is up or you press Ctrl-C, the agent and every tool it started are stopped, not just the agent. They are held in a Job Object, as process groups do on macOS and Linux.
 - Homebrew: `Formula/sleepytoken.rb` installs the macOS and Linux release binaries, and every release now ships a matching `sleepytoken.rb` made by `scripts/homebrew-formula.mjs` (#24, #36 by @qinghuanandejiangshi).
 - `run --dry-run` no longer creates or removes folders under `--out`. A real run skips existing dated folders even if they have no `events.jsonl` (#66).
