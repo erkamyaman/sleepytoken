@@ -487,15 +487,19 @@ pub fn queue_path() -> PathBuf {
     util::state_dir().join("queue.md")
 }
 
-pub fn take_queue() -> Vec<String> {
-    let path = queue_path();
-    let text = std::fs::read_to_string(&path).unwrap_or_default();
-    let items: Vec<String> = text
-        .lines()
+/// The tasks pinned in `text`: `- ` lines with something after the prefix.
+pub fn queue_items(text: &str) -> Vec<String> {
+    text.lines()
         .filter_map(|l| l.trim().strip_prefix("- ").map(str::trim))
         .filter(|l| !l.is_empty())
         .map(str::to_string)
-        .collect();
+        .collect()
+}
+
+pub fn take_queue() -> Vec<String> {
+    let path = queue_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    let items = queue_items(&text);
     if !items.is_empty()
         && let Err(err) = std::fs::write(&path, "")
     {
@@ -545,6 +549,12 @@ fn task_md(task: &Task) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queue_items_skip_blank_bullets() {
+        let text = "- \n-\n- one\n  - two  \nnote\n-   \n";
+        assert_eq!(queue_items(text), vec!["one", "two"]);
+    }
 
     #[test]
     fn parses_picks_inside_prose() {
