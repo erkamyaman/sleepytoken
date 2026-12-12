@@ -312,6 +312,7 @@ mod windows_tests {
             usage: UsageKind::None,
             path: None,
             reserve_percent: None,
+            daily_requests: None,
         }
     }
 
@@ -341,7 +342,9 @@ mod windows_tests {
         let script = "$p = Start-Process -PassThru -WindowStyle Hidden -FilePath ping \
                       -ArgumentList '-n','120','127.0.0.1'; \
                       Set-Content -Path tool.pid -Value $p.Id; Start-Sleep -Seconds 120";
-        let deadline = Local::now() + chrono::Duration::seconds(8);
+        // Generous: PowerShell can take well over 8 s to start on a loaded CI runner, and the
+        // tool must be running before the deadline passes.
+        let deadline = Local::now() + chrono::Duration::seconds(25);
         let outcome = invoke(
             &agent,
             &Matcher::new(&[]),
@@ -366,6 +369,51 @@ mod windows_tests {
         assert!(
             gone,
             "the tool the agent started (pid {pid}) is still running"
+        );
+    }
+
+    // npm installs an agent as `<name>.cmd` plus an extensionless shell script. Neither can take a
+    // multi-line prompt: Windows cannot start the script, and Rust refuses line breaks in arguments
+    // to a batch file. The agent must still get the whole prompt.
+    #[test]
+    fn an_npm_installed_agent_gets_a_multi_line_prompt() {
+        if crate::util::which("node").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("npm");
+        let script = bin.join("node_modules").join("fake-agent").join("cli.js");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(
+            &script,
+            "require('fs').writeFileSync('prompt.txt', process.argv[2])\n",
+        )
+        .unwrap();
+        std::fs::write(bin.join("fake-agent"), "#!/bin/sh\n").unwrap();
+        std::fs::write(
+            bin.join("fake-agent.cmd"),
+            crate::util::npm_shim(r"node_modules\fake-agent\cli.js"),
+        )
+        .unwrap();
+        let work = tmp.path().join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let mut agent = powershell_agent();
+        agent.command = vec!["fake-agent".into(), "{prompt}".into()];
+        agent.path = Some(bin.join("fake-agent.cmd"));
+        let prompt = "Read TASK.md.\nNever push.";
+        let outcome = invoke(
+            &agent,
+            &Matcher::new(&[]),
+            prompt,
+            &work,
+            &tmp.path().join("log.txt"),
+            Local::now() + chrono::Duration::seconds(60),
+            &mut || TickAction::Continue,
+        );
+        assert_eq!(outcome, Outcome::Ok);
+        assert_eq!(
+            std::fs::read_to_string(work.join("prompt.txt")).unwrap(),
+            prompt
         );
     }
 }
