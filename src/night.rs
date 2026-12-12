@@ -5,7 +5,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use chrono::{DateTime, Local};
 
-use crate::agents::{self, Agent};
+use crate::agents::{self, Agent, UsageKind};
 use crate::awake::Awake;
 use crate::config::Config;
 use crate::events::Log;
@@ -171,7 +171,8 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         .into_iter()
         .map(|mut agent| {
             if let Some(r) = opts.reserve_override
-                && agent.usage != crate::agents::UsageKind::None
+                && (matches!(agent.usage, UsageKind::Codex | UsageKind::Agy)
+                    || (agent.usage == UsageKind::Gemini && agent.daily_requests.is_some()))
             {
                 agent.reserve_percent = (r > 0.0).then_some(r);
             }
