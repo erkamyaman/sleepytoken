@@ -117,7 +117,7 @@ pub fn write(
     ))
 }
 
-fn valid_notify_url(url: &str) -> Option<&str> {
+pub(crate) fn valid_notify_url(url: &str) -> Option<&str> {
     let url = url.trim();
     if url.starts_with("https://") || url.starts_with("http://") {
         Some(url)

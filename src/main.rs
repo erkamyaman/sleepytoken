@@ -1,7 +1,9 @@
 mod agents;
+mod awake;
 mod config;
 mod events;
 mod ideas;
+mod init;
 mod limits;
 mod night;
 mod prompts;
@@ -62,7 +64,7 @@ enum Cmd {
         #[arg(
             long = "for",
             value_name = "DURATION",
-            help = "Run for a while instead, like 6h or 90m"
+            help = "Run for a while instead, like 6h, 90m or 1h30m"
         )]
         for_: Option<String>,
         #[arg(
@@ -120,6 +122,15 @@ enum Cmd {
         )]
         seconds: f64,
     },
+    #[command(about = "Create a starter ~/.sleepytoken/config.toml tailored to installed agents")]
+    Init {
+        #[arg(long, help = "Write defaults without interactive prompts")]
+        yes: bool,
+        #[arg(long, help = "Overwrite an existing config file")]
+        force: bool,
+    },
+    #[command(about = "Validate and print the active configuration")]
+    Config,
 }
 
 fn main() {
@@ -146,8 +157,14 @@ fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf>
 }
 
 fn real_main(cli: Cli) -> Result<()> {
+    if let Cmd::Init { yes, force } = cli.command {
+        let path = init::default_config_path(cli.config.as_deref());
+        return init::run_init(&path, yes, force);
+    }
     let cfg = config::Config::load(cli.config.as_deref())?;
     match cli.command {
+        Cmd::Init { .. } => unreachable!(),
+        Cmd::Config => init::run_show(&cfg, cli.config.as_deref()),
         Cmd::Run {
             prompt,
             at,
@@ -164,6 +181,9 @@ fn real_main(cli: Cli) -> Result<()> {
                 && !(0.0..=100.0).contains(&r)
             {
                 bail!("--reserve must be between 0 and 100");
+            }
+            if run_minutes.is_none() && cfg.run_minutes == Some(0) {
+                bail!("run_minutes in config must be at least 1");
             }
             let now = Local::now();
             let until_eff = until.or_else(|| cfg.wake.clone());

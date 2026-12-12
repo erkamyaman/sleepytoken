@@ -56,7 +56,8 @@ impl Schedule {
             .context("--run-minutes is too large")?;
         let wake = match (for_, until) {
             (Some(d), _) => {
-                let d = util::parse_duration(d).context("--for takes a duration like 6h or 90m")?;
+                let d = util::parse_duration(d)
+                    .context("--for takes a duration like 6h, 90m or 1h30m")?;
                 let d = Duration::from_std(d).context("--for duration is too large")?;
                 anchor
                     .checked_add_signed(d)
@@ -157,6 +158,12 @@ mod tests {
         assert_eq!(
             s2.wake,
             Local.with_ymd_and_hms(2026, 12, 9, 8, 0, 0).unwrap()
+        );
+
+        let s3 = Schedule::resolve(None, Some("1h30m"), None, 90, 45, now).unwrap();
+        assert_eq!(
+            s3.wake,
+            Local.with_ymd_and_hms(2026, 12, 9, 0, 0, 0).unwrap()
         );
     }
 

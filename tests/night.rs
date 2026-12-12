@@ -19,6 +19,18 @@ esac
     path
 }
 
+fn toml_str(path: &Path) -> String {
+    serde_json::to_string(&path.to_string_lossy()).unwrap()
+}
+
+fn agent_cmd(script: &Path) -> String {
+    if cfg!(windows) {
+        format!(r#"["cmd", "/C", {}, "{{prompt}}"]"#, toml_str(script))
+    } else {
+        format!(r#"["sh", {}, "{{prompt}}"]"#, toml_str(script))
+    }
+}
+
 fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -48,17 +60,17 @@ fn setup() -> (tempfile::TempDir, PathBuf, PathBuf) {
 max_tasks = 2
 [sources]
 only = ["markdown"]
-markdown = ["{notes}"]
-repos = ["{norepos}"]
+markdown = [{notes}]
+repos = [{norepos}]
 [agents.sleepy]
-command = ["sh", "{sleepy}", "{{prompt}}"]
+command = {sleepy}
 [agents.steady]
-command = ["sh", "{steady}", "{{prompt}}"]
+command = {steady}
 "#,
-            notes = notes.display(),
-            norepos = root.join("norepos").display(),
-            sleepy = sleepy.display(),
-            steady = steady.display(),
+            notes = toml_str(&notes),
+            norepos = toml_str(&root.join("norepos")),
+            sleepy = agent_cmd(&sleepy),
+            steady = agent_cmd(&steady),
         ),
     )
     .unwrap();
@@ -98,6 +110,7 @@ fn ideas_come_from_notes() {
     assert!(texts.iter().any(|t| t.contains("menu bar moon")));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_night_hands_work_over_when_an_agent_hits_its_limit() {
     let (_tmp, root, config) = setup();
@@ -216,10 +229,39 @@ fn dry_run_starts_no_agent() {
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("dry run"), "{stdout}");
     assert!(!root.join("notes/GRILL.md").exists());
-    assert_eq!(
-        std::fs::read_dir(&out_dir).map(|d| d.count()).unwrap_or(0),
-        0
+    assert!(!out_dir.exists());
+}
+
+#[test]
+fn dry_run_leaves_an_existing_dated_folder_untouched() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    let dated = out_dir.join(chrono::Local::now().format("%Y-%m-%d").to_string());
+    std::fs::create_dir_all(&dated).unwrap();
+    let note = dated.join("notes.txt");
+    std::fs::write(&note, "keep me").unwrap();
+
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "--dry-run",
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "keep me");
+    assert!(!dated.join("events.jsonl").exists());
+    assert_eq!(std::fs::read_dir(out_dir).unwrap().count(), 1);
 }
 
 #[test]
@@ -258,17 +300,17 @@ fn reserve_percent_stops_agent_with_usage_reading_and_ignores_others() {
         format!(
             r#"[sources]
 only = ["markdown"]
-markdown = ["{notes}"]
-repos = ["{norepos}"]
+markdown = [{notes}]
+repos = [{norepos}]
 [agents.codex]
-command = ["sh", "{script}", "{{prompt}}"]
-sessions = ["{sessions}"]
+command = {cmd}
+sessions = [{sessions}]
 reserve_percent = 20
 "#,
-            notes = notes.display(),
-            norepos = root.join("norepos").display(),
-            script = codex_script.display(),
-            sessions = sessions.display(),
+            notes = toml_str(&notes),
+            norepos = toml_str(&root.join("norepos")),
+            cmd = agent_cmd(&codex_script),
+            sessions = toml_str(&sessions),
         ),
     )
     .unwrap();
@@ -305,6 +347,7 @@ reserve_percent = 20
     assert!(events.contains("reserve 20%"), "{events}");
 }
 
+#[cfg(unix)]
 #[test]
 fn finished_ideas_are_remembered_until_task_folder_is_discarded() {
     let (_tmp, root, config) = setup();
