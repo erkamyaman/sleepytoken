@@ -155,6 +155,17 @@ fn prompt_line(label: &str, default: &str) -> Result<String> {
     }
 }
 
+fn notify_answer(raw: &str) -> Result<Option<String>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match crate::report::valid_notify_url(raw) {
+        Some(url) => Ok(Some(url.to_string())),
+        None => bail!("notify_url {raw:?} needs https:// or http://"),
+    }
+}
+
 fn collect_answers() -> Result<InitAnswers> {
     let wake = prompt_line("Wake time (HH:MM)", "08:00")?;
     validate_wake(&wake)?;
@@ -165,8 +176,11 @@ fn collect_answers() -> Result<InitAnswers> {
     if !(0.0..=100.0).contains(&reserve) {
         bail!("reserve must be between 0 and 100");
     }
-    let notify_raw = prompt_line("Optional notify_url (ntfy.sh / webhook)", "")?;
-    let notify_url = (!notify_raw.trim().is_empty()).then_some(notify_raw);
+    let notify_raw = prompt_line(
+        "Optional notify_url (https://ntfy.sh/your-topic or a webhook)",
+        "",
+    )?;
+    let notify_url = notify_answer(&notify_raw)?;
     Ok(InitAnswers {
         wake,
         reserve_percent: (reserve > 0.0).then_some(reserve),
@@ -375,6 +389,11 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
             if over.enabled == Some(false) {
                 notes.push("disabled".to_string());
             }
+            if let Some(daily) = over.daily_requests
+                && daily > 0
+            {
+                notes.push(format!("{daily} requests/day"));
+            }
             if let Some(r) = over.reserve_percent {
                 notes.push(format!("reserve {r}%"));
             }
@@ -494,6 +513,10 @@ markdown = ["~/private-notes"]
 reserve_percent = 12.5
 sessions = ["~/.codex/custom"]
 limit_patterns = ["custom limit"]
+[agents.gemini]
+daily_requests = 1000
+[agents.qwen]
+daily_requests = 0
 "#,
         )
         .unwrap();
@@ -506,6 +529,8 @@ limit_patterns = ["custom limit"]
         assert!(out.contains("reserve 12.5%"));
         assert!(out.contains("sessions: ~/.codex/custom"));
         assert!(out.contains("1 limit pattern(s)"));
+        assert!(out.contains("1000 requests/day"));
+        assert!(!out.contains("qwen"));
         assert!(!out.contains("ignored"));
     }
 
@@ -537,6 +562,25 @@ skip = ["markdown"]
         let out = format_show(&cfg, None).unwrap();
         assert!(out.contains("only: markdwon (unknown source)"));
         assert!(out.contains("skip: markdown"));
+    }
+
+    #[test]
+    fn notify_answer_accepts_empty_and_http_urls_only() {
+        assert_eq!(notify_answer("").unwrap(), None);
+        assert_eq!(notify_answer("   ").unwrap(), None);
+        assert_eq!(
+            notify_answer("https://ntfy.sh/my-topic").unwrap(),
+            Some("https://ntfy.sh/my-topic".into())
+        );
+        assert_eq!(
+            notify_answer(" http://127.0.0.1:8080/hook ").unwrap(),
+            Some("http://127.0.0.1:8080/hook".into())
+        );
+        let err = notify_answer("ntfy.sh/my-sleepytoken").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "notify_url \"ntfy.sh/my-sleepytoken\" needs https:// or http://"
+        );
     }
 
     #[test]

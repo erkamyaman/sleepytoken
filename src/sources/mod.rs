@@ -201,7 +201,10 @@ pub fn lines_with_ideas(
         let unchecked = item
             .and_then(|rest| rest.strip_prefix("[ ]"))
             .map(str::trim);
-        let checked = item.is_some_and(|rest| rest.starts_with("[x]") || rest.starts_with("[X]"));
+        // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94).
+        let checked = item.is_some_and(|rest| {
+            rest.starts_with("[x]") || rest.starts_with("[X]") || rest.starts_with("[-]")
+        });
         let list_item = item.is_some() && !checked;
         let weight = match unchecked {
             Some(rest) if rest.len() >= 8 => 3.0,
@@ -270,6 +273,16 @@ mod tests {
                 "Write a changelog generator for my notes",
             ]
         );
+
+        // A cancelled box, as Obsidian writes it, is closed like a checked one (#94).
+        let body = "## Ideas\n- [ ] Add a weekly digest of finished tasks\n- [-] Port the whole app to Electron\n+ [-] Rewrite the notes parser in Go\n1. [-] Build a cloud sync service for notes\n";
+        let items = lines_with_ideas(body, "markdown", "ideas.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["(under \"Ideas\") Add a weekly digest of finished tasks"]
+        );
+
         assert_eq!(after_list_marker("12. next"), Some("next"));
         assert_eq!(after_list_marker("---"), None);
         assert_eq!(after_list_marker("2026.12 was a year"), None);
