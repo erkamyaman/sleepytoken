@@ -175,7 +175,13 @@ pub fn lines_with_ideas(
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
     let mut open_fence = None;
+    let mut skip_next = false;
+    let mut front_matter = lines.first().is_some_and(|l| l.trim() == "---");
     for (i, raw) in lines.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
         let line = raw.trim();
         let fence = code_fence(line);
         if let Some(open) = open_fence {
@@ -193,8 +199,23 @@ pub fn lines_with_ideas(
         if line.is_empty() {
             continue;
         }
+        if front_matter && i > 0 && line == "---" {
+            front_matter = false;
+        }
         if let Some(h) = heading_text(line) {
             heading = h.to_string();
+            continue;
+        }
+        let is_setext = !front_matter
+            && after_list_marker(line).is_none()
+            && lines.get(i + 1).is_some_and(|next| {
+                let next = next.trim();
+                !next.is_empty()
+                    && (next.chars().all(|c| c == '=') || next.chars().all(|c| c == '-'))
+            });
+        if is_setext {
+            heading = line.to_string();
+            skip_next = true;
             continue;
         }
         let item = after_list_marker(line);
@@ -308,6 +329,31 @@ mod tests {
         assert_eq!(heading_text("#"), Some(""));
         assert_eq!(heading_text("#work"), None);
         assert_eq!(heading_text("####### seven marks"), None);
+    }
+
+    #[test]
+    fn setext_headings_set_the_heading() {
+        for underline in ["=====", "-----"] {
+            let body = format!(
+                "Ideas\n{underline}\n\n- Add a weekly digest of finished tasks\n- Build a tiny menu bar token meter\n"
+            );
+            let items = lines_with_ideas(&body, "markdown", "notes.md", Local::now(), None);
+            assert_eq!(items.len(), 2, "{underline}");
+            assert_eq!(
+                items[0].text,
+                "(under \"Ideas\") - Add a weekly digest of finished tasks"
+            );
+            assert_eq!(items[1].location, "notes.md:5");
+        }
+
+        let body = "## Ideas\n\n---\n\n- Add a weekly digest of finished tasks\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].text.starts_with("(under \"Ideas\")"));
+
+        let body = "---\ntags: plans\n---\n- Add a weekly digest of finished tasks\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert!(items.is_empty());
     }
 
     #[test]

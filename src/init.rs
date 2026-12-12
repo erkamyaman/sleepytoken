@@ -316,12 +316,38 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         };
         lines.push(format!("  {} {url}{note}", ui::bold("notify")));
     }
+    const SOURCES: [&str; 10] = [
+        "markdown",
+        "org",
+        "bear",
+        "apple-notes",
+        "apple-reminders",
+        "repos",
+        "github",
+        "notion",
+        "linear",
+        "jira",
+    ];
+    let agents = agents::all(cfg);
+    let marked = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| {
+                if SOURCES.contains(&name.as_str()) || agents.iter().any(|a| &a.name == name) {
+                    name.clone()
+                } else {
+                    format!("{name} {}", ui::amber("(unknown source)"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
-        source_parts.push(format!("only: {}", only.join(", ")));
+        source_parts.push(format!("only: {}", marked(only)));
     }
     if !cfg.sources.skip.is_empty() {
-        source_parts.push(format!("skip: {}", cfg.sources.skip.join(", ")));
+        source_parts.push(format!("skip: {}", marked(&cfg.sources.skip)));
     }
     if !cfg.sources.markdown.is_empty() {
         source_parts.push(format!("markdown: {}", cfg.sources.markdown.join(", ")));
@@ -502,6 +528,23 @@ daily_requests = 0
         let cfg: Config =
             toml::from_str("notify_url = \"https://ntfy.sh/my-sleepytoken\"\n").unwrap();
         assert!(!format_show(&cfg, None).unwrap().contains("ignored"));
+    }
+
+    #[test]
+    fn format_show_marks_unknown_source_in_only_and_skip() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.my-agent]
+command = ["my-agent", "--prompt", "{prompt}"]
+[sources]
+only = ["markdwon"]
+skip = ["markdown", "my-agent", "claude"]
+"#,
+        )
+        .unwrap();
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert!(out.contains("only: markdwon (unknown source)"), "{out}");
+        assert!(out.contains("skip: markdown, my-agent, claude\n"), "{out}");
     }
 
     #[test]

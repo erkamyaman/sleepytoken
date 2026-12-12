@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Markdown notes: a heading underlined with `===` or `---`, like `Ideas` over `-----`, is read like `## Ideas`, so the list under it is listed. Before, those ideas were skipped. A `---` after a blank line is still a rule (#118).
 - An agent ended by a signal is reported as `killed by signal 9` instead of `exit -1` (on Unix), and an agent that printed nothing no longer leaves a trailing `: ` after `exit 3` (#108).
 - Markdown notes: a task cancelled as `- [-]`, the way Obsidian writes it, is skipped like a done `[x]` box, also with `+` and `1.` list markers. Before, under a heading like *Ideas* it was listed as an idea, box and all (#94).
 - A wait in fractional seconds, like Gemini's `Please retry in 15.002899939s.`, is now read and rounded up to whole seconds, so the agent waits 16 seconds instead of the default 45 minutes (#107).
@@ -34,6 +35,7 @@
 - macOS and Linux: a file on `PATH` without the execute bit, like a leftover from an old install, no longer hides a working agent further down `PATH`. The lookup skips it as a shell does; before, `status` showed the agent as installed and every run failed with `Permission denied` (#109).
 - Session prompts keep code like `Option<String>` and comparisons like `a <b`. Before, anything that looked like an opening tag was cut out, up to the next `>` or to the end of the message; now a tag block is removed only when its closing tag is there or the tag closes itself (#110).
 - `sleepytoken init` refuses a notify URL without `https://` or `http://`, like `ntfy.sh/my-topic`, and writes no config, since such a URL is never called. The question now shows a full URL as its example (#99).
+- `sleepytoken config` marks a name in `sources.only` or `sources.skip` that is no known source or agent, like `only: markdwon (unknown source)`. Before, a typo in `only` turned every source off and nothing said so (#100).
 
 ## 1.0.4 (2026-12-08)
 
