@@ -175,7 +175,12 @@ pub fn lines_with_ideas(
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
     let mut open_fence = None;
+    let mut skip_next = false;
     for (i, raw) in lines.iter().enumerate() {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
         let line = raw.trim();
         let fence = code_fence(line);
         if let Some(open) = open_fence {
@@ -191,6 +196,18 @@ pub fn lines_with_ideas(
             continue;
         }
         if line.is_empty() {
+            continue;
+        }
+        let is_setext = i + 1 < lines.len()
+            && !line.is_empty()
+            && after_list_marker(line).is_none()
+            && {
+                let next = lines[i + 1].trim();
+                !next.is_empty() && (next.chars().all(|c| c == '=') || next.chars().all(|c| c == '-'))
+            };
+        if is_setext {
+            heading = line.to_string();
+            skip_next = true;
             continue;
         }
         if let Some(h) = heading_text(line) {
