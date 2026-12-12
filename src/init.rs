@@ -352,14 +352,27 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     if !cfg.sources.skip.is_empty() {
         source_parts.push(format!("skip: {}", marked(&cfg.sources.skip)));
     }
+    let folders = |paths: &[String]| {
+        paths
+            .iter()
+            .map(|p| {
+                if util::expand(p).exists() {
+                    p.clone()
+                } else {
+                    format!("{p} {}", ui::amber("(not found)"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     if !cfg.sources.markdown.is_empty() {
-        source_parts.push(format!("markdown: {}", cfg.sources.markdown.join(", ")));
+        source_parts.push(format!("markdown: {}", folders(&cfg.sources.markdown)));
     }
     if !cfg.sources.org.is_empty() {
-        source_parts.push(format!("org: {}", cfg.sources.org.join(", ")));
+        source_parts.push(format!("org: {}", folders(&cfg.sources.org)));
     }
     if !cfg.sources.repos.is_empty() {
-        source_parts.push(format!("repos: {}", cfg.sources.repos.join(", ")));
+        source_parts.push(format!("repos: {}", folders(&cfg.sources.repos)));
     }
     if !source_parts.is_empty() {
         lines.push(format!(
@@ -556,6 +569,26 @@ skip = ["markdown", "my-agent", "claude"]
         let out = ui::shown(&format_show(&cfg, None).unwrap());
         assert!(out.contains("only: markdwon (unknown source)"), "{out}");
         assert!(out.contains("skip: markdown, my-agent, claude\n"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_missing_source_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().display().to_string();
+        let missing = tmp.path().join("no-such-folder").display().to_string();
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [\"{missing}\"]\nrepos = [\"{existing}\"]\n"
+        ))
+        .unwrap();
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert!(
+            out.contains(&format!("markdown: {missing} (not found)")),
+            "config does not mark missing path: {out}"
+        );
+        assert!(
+            !out.contains(&format!("{existing} (not found)")),
+            "config marks an existing path: {out}"
+        );
     }
 
     #[test]
