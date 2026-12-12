@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `sleepytoken report` and `replay` with a folder that does not exist, like a mistyped night, say `no night folder at <path>`. Before, they said the night may still be running, or had no events (#132).
 - `--help` describes `ideas --limit` (how many ideas to show), the `<TEXT>` of `pin` (the task for the next night) and the `[NIGHT]` of `report` and `replay` (a night's folder, like `~/sleepytoken/2026-12-08`, the latest night when left out). A test fails on any argument without help (#130).
 - Markdown notes: lists under headings like `## TODOs`, `## To-do` or `## To-Dos` are read as ideas, as under `## TODO`. Before, the plural and the hyphen kept the heading from matching (#129).
 - `sleepytoken pin " "` fails with `nothing to pin` instead of queueing an empty task, and `status` no longer counts a blank `- ` line as pinned for tonight (#131).
