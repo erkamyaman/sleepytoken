@@ -154,6 +154,17 @@ fn prompt_line(label: &str, default: &str) -> Result<String> {
     }
 }
 
+fn notify_answer(raw: &str) -> Result<Option<String>> {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    match crate::report::valid_notify_url(raw) {
+        Some(url) => Ok(Some(url.to_string())),
+        None => bail!("notify_url {raw:?} needs https:// or http://"),
+    }
+}
+
 fn collect_answers() -> Result<InitAnswers> {
     let wake = prompt_line("Wake time (HH:MM)", "08:00")?;
     validate_wake(&wake)?;
@@ -164,8 +175,11 @@ fn collect_answers() -> Result<InitAnswers> {
     if !(0.0..=100.0).contains(&reserve) {
         bail!("reserve must be between 0 and 100");
     }
-    let notify_raw = prompt_line("Optional notify_url (ntfy.sh / webhook)", "")?;
-    let notify_url = (!notify_raw.trim().is_empty()).then_some(notify_raw);
+    let notify_raw = prompt_line(
+        "Optional notify_url (https://ntfy.sh/your-topic or a webhook)",
+        "",
+    )?;
+    let notify_url = notify_answer(&notify_raw)?;
     Ok(InitAnswers {
         wake,
         reserve_percent: (reserve > 0.0).then_some(reserve),
@@ -477,6 +491,25 @@ limit_patterns = ["custom limit"]
         let cfg: Config =
             toml::from_str("notify_url = \"https://ntfy.sh/my-sleepytoken\"\n").unwrap();
         assert!(!format_show(&cfg, None).unwrap().contains("ignored"));
+    }
+
+    #[test]
+    fn notify_answer_accepts_empty_and_http_urls_only() {
+        assert_eq!(notify_answer("").unwrap(), None);
+        assert_eq!(notify_answer("   ").unwrap(), None);
+        assert_eq!(
+            notify_answer("https://ntfy.sh/my-topic").unwrap(),
+            Some("https://ntfy.sh/my-topic".into())
+        );
+        assert_eq!(
+            notify_answer(" http://127.0.0.1:8080/hook ").unwrap(),
+            Some("http://127.0.0.1:8080/hook".into())
+        );
+        let err = notify_answer("ntfy.sh/my-sleepytoken").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "notify_url \"ntfy.sh/my-sleepytoken\" needs https:// or http://"
+        );
     }
 
     #[test]
