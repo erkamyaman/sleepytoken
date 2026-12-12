@@ -1,4 +1,5 @@
 mod agents;
+mod awake;
 mod config;
 mod events;
 mod ideas;
