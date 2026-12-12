@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Org notes: statistics cookies like `[1/3]`, `[50%]`, `[/]` or `[%]` are dropped from heading titles, so `* TODO Ship the checklist generator [1/3]` is listed as `TODO: Ship the checklist generator` and keeps the same text as the counter moves. Other brackets, like `[draft]` or a link, stay (#151).
 - README: the config example has `out` (where the night folders go), `days` (how far back sources are read), `retry_minutes` (the wait after a limit message with no reset time) and `notify_url` (where the morning summary is sent, `https://` or `http://` only) (#136).
 - `sleepytoken config` fails on `run_minutes = 0` with the same error as `sleepytoken run` (`run_minutes in config must be at least 1`). Before, it showed `0m/run` as if the file were fine, and the night failed at bedtime (#133).
 - `sleepytoken report` and `replay` with a folder that does not exist, like a mistyped night, say `no night folder at <path>`. Before, they said the night may still be running, or had no events (#132).
