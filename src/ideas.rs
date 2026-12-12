@@ -51,7 +51,7 @@ pub fn starts_like_idea(line: &str) -> bool {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
         Regex::new(
-            r"(?i)^(?:[-*]\s+)?(?:\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–]",
+            r"(?i)^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–]"
         )
         .ok()
     })
@@ -62,7 +62,7 @@ pub fn starts_like_idea(line: &str) -> bool {
 pub fn idea_heading(heading: &str) -> bool {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"(?i)\b(ideas?|todo|to do|next steps?|later|someday|backlog|wishlist|follow[- ]?ups?|not done|open questions?|roadmap|plans?)\b")
+        Regex::new(r"(?i)\b(ideas?|to[- ]?dos?|next steps?|later|someday|backlog|wishlist|follow[- ]?ups?|not done|open questions?|roadmap|plans?)\b")
             .ok()
     })
     .as_ref()
@@ -221,10 +221,17 @@ mod tests {
     fn idea_prefixes_and_headings() {
         assert!(starts_like_idea("Idea: a menu bar app"));
         assert!(starts_like_idea("- **TODO:** add grok"));
+        assert!(starts_like_idea("+ TODO: add grok"));
+        assert!(starts_like_idea("1. Idea: a menu bar app"));
+        assert!(starts_like_idea("2) Idea: a menu bar app"));
         assert!(starts_like_idea("Next steps - ship it"));
         assert!(!starts_like_idea("Traces are examined later with the CLI:"));
         assert!(idea_heading("Next steps"));
         assert!(!idea_heading("Breaking Changes"));
+        for heading in ["TODO", "TODOs", "To-do", "To-Do", "To-dos", "To do"] {
+            assert!(idea_heading(heading), "{heading} is not an idea heading");
+        }
+        assert!(!idea_heading("Todoist export"));
     }
 
     #[test]
