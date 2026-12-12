@@ -41,6 +41,7 @@ pub struct AgentOverride {
     pub limit_patterns: Option<Vec<String>>,
     pub sessions: Option<Vec<String>>,
     pub reserve_percent: Option<f64>,
+    pub daily_requests: Option<u64>,
 }
 
 impl Config {

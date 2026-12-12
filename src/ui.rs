@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
 
@@ -17,14 +18,24 @@ pub(crate) use safe_println;
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if std::env::var_os("NO_COLOR").is_some() {
-            return false;
-        }
-        if std::env::var_os("CLICOLOR_FORCE").is_some_and(|v| v != "0") {
-            return true;
-        }
-        std::io::stdout().is_terminal()
+        color_choice(
+            std::env::var_os("NO_COLOR").as_deref(),
+            std::env::var_os("CLICOLOR_FORCE").as_deref(),
+        )
+        .unwrap_or_else(|| std::io::stdout().is_terminal())
     })
+}
+
+/// Colors from `NO_COLOR` and `CLICOLOR_FORCE`, or None to decide by the terminal. An empty
+/// `NO_COLOR` does not count (https://no-color.org).
+fn color_choice(no_color: Option<&OsStr>, clicolor_force: Option<&OsStr>) -> Option<bool> {
+    if no_color.is_some_and(|v| !v.is_empty()) {
+        return Some(false);
+    }
+    if clicolor_force.is_some_and(|v| v != "0") {
+        return Some(true);
+    }
+    None
 }
 
 fn paint(code: &str, text: &str) -> String {
@@ -106,9 +117,33 @@ pub fn step(text: &str) {
 }
 
 pub fn ok(text: &str) {
-    println!("{} {text}", green("✓"));
+    safe_println!("{} {text}", green("✓"));
 }
 
+/// Errors go to stderr, so `ideas --json > file` keeps the error out of the file. A closed
+/// stderr exits quietly, as `safe_println!` does for stdout.
 pub fn fail(text: &str) {
-    println!("{} {text}", red("✗"));
+    if let Err(e) = writeln!(std::io::stderr(), "{} {text}", red("✗"))
+        && e.kind() == std::io::ErrorKind::BrokenPipe
+    {
+        std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_no_color_does_not_count() {
+        let empty = Some(OsStr::new(""));
+        let one = Some(OsStr::new("1"));
+        assert_eq!(color_choice(None, None), None);
+        assert_eq!(color_choice(empty, None), None);
+        assert_eq!(color_choice(one, None), Some(false));
+        assert_eq!(color_choice(None, one), Some(true));
+        assert_eq!(color_choice(empty, one), Some(true));
+        assert_eq!(color_choice(one, one), Some(false));
+        assert_eq!(color_choice(None, Some(OsStr::new("0"))), None);
+    }
 }

@@ -1,4 +1,5 @@
 mod agents;
+mod awake;
 mod config;
 mod events;
 mod ideas;
@@ -62,7 +63,7 @@ enum Cmd {
         #[arg(
             long = "for",
             value_name = "DURATION",
-            help = "Run for a while instead, like 6h or 90m"
+            help = "Run for a while instead, like 6h, 90m or 1h30m"
         )]
         for_: Option<String>,
         #[arg(
@@ -159,7 +160,8 @@ fn resolve_schedule(
     let anchor = start_at.unwrap_or(now);
     let wake = match (for_, until) {
         (Some(d), _) => {
-            let d = util::parse_duration(d).context("--for takes a duration like 6h or 90m")?;
+            let d =
+                util::parse_duration(d).context("--for takes a duration like 6h, 90m or 1h30m")?;
             let d = chrono::Duration::from_std(d).context("--for duration is too large")?;
             anchor
                 .checked_add_signed(d)
