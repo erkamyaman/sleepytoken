@@ -71,14 +71,20 @@ const PREFERENCE: &[&str] = &[
 
 pub use crate::usage::usage_line;
 
-fn night_dir(out: &Path, date: &str) -> PathBuf {
+fn night_dir(out: &Path, date: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(out)?;
     let mut dir = out.join(date);
     let mut n = 2;
-    while dir.join("events.jsonl").exists() {
-        dir = out.join(format!("{date}-{n}"));
-        n += 1;
+    loop {
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                dir = out.join(format!("{date}-{n}"));
+                n += 1;
+            }
+            Err(err) => return Err(err),
+        }
     }
-    dir
 }
 
 fn keep_awake() {
@@ -142,19 +148,22 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         bail!("the wake time has already passed");
     }
     let date = start.format("%Y-%m-%d").to_string();
-    let night = night_dir(&opts.out, &date);
-    std::fs::create_dir_all(&night)?;
-    let log = Log::open(&night.join("events.jsonl"));
-    log.emit(
-        "start",
-        "",
-        "",
-        &format!(
-            "until {} · results in {} · Ctrl-C stops and still writes the report",
-            opts.wake.format("%a %H:%M"),
-            util::tilde(&night)
+    let (night, log) = if opts.dry_run {
+        (None, Log::default())
+    } else {
+        let dir = night_dir(&opts.out, &date)?;
+        let log = Log::open(&dir.join("events.jsonl"));
+        (Some(dir), log)
+    };
+    let until = opts.wake.format("%a %H:%M");
+    let message = match &night {
+        Some(dir) => format!(
+            "until {until} · results in {} · Ctrl-C stops and still writes the report",
+            util::tilde(dir)
         ),
-    );
+        None => format!("dry run · until {until}"),
+    };
+    log.emit("start", "", "", &message);
 
     let every = agents::all(cfg);
     let mut runnable: Vec<Agent> = every.iter().filter(|a| a.path.is_some()).cloned().collect();
@@ -240,29 +249,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         ),
     );
 
-    let mut task_list: Vec<Task> = Vec::new();
-    if let Some(prompt) = &opts.prompt {
-        let t = tasks::pinned(
-            prompt,
-            "You asked for this before going to sleep.",
-            &night,
-            &task_list,
-        );
-        task_list.push(t);
-    }
-    if !opts.dry_run {
-        for pin in take_queue() {
-            let t = tasks::pinned(
-                &pin,
-                "You pinned this with `sleepytoken pin`.",
-                &night,
-                &task_list,
-            );
-            task_list.push(t);
-        }
-    }
-
-    if opts.dry_run {
+    let Some(night) = night else {
         println!();
         println!(
             "{}",
@@ -276,8 +263,27 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 ui::dim(&format!("· {} ×{}", c.sources.join(", "), c.mentions))
             );
         }
-        drop(std::fs::remove_dir_all(&night));
         return Ok(());
+    };
+
+    let mut task_list: Vec<Task> = Vec::new();
+    if let Some(prompt) = &opts.prompt {
+        let t = tasks::pinned(
+            prompt,
+            "You asked for this before going to sleep.",
+            &night,
+            &task_list,
+        );
+        task_list.push(t);
+    }
+    for pin in take_queue() {
+        let t = tasks::pinned(
+            &pin,
+            "You pinned this with `sleepytoken pin`.",
+            &night,
+            &task_list,
+        );
+        task_list.push(t);
     }
 
     let want = opts
@@ -895,6 +901,23 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn night_dir_reserves_a_fresh_folder_even_before_events_are_written() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("nights");
+        let date = "2026-12-11";
+        let first = night_dir(&out, date).unwrap();
+        assert_eq!(first, out.join(date));
+        let note = first.join("notes.txt");
+        std::fs::write(&note, "keep me").unwrap();
+        std::fs::create_dir(out.join("2026-12-11-2")).unwrap();
+
+        let next = night_dir(&out, date).unwrap();
+        assert_eq!(next, out.join("2026-12-11-3"));
+        assert!(next.is_dir());
+        assert_eq!(std::fs::read_to_string(note).unwrap(), "keep me");
+    }
 
     fn task(slug: &str, status: Status, last: Option<&str>, runs: u32) -> Task {
         let mut t = tasks::pinned(slug, "", Path::new("/tmp"), &[]);
