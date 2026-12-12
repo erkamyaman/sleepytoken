@@ -20,6 +20,7 @@ pub struct Event {
     pub msg: String,
 }
 
+#[derive(Default)]
 pub struct Log {
     file: Mutex<Option<std::fs::File>>,
 }

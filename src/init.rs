@@ -47,14 +47,20 @@ pub fn validate_wake(raw: &str) -> Result<NaiveTime> {
         .with_context(|| format!("wake time {raw:?} is not HH:MM"))
 }
 
+/// `has_usage` is true only when the agent reports a percent left, which `reserve_percent` needs.
+/// Claude's reader finds limit messages but no percent, so a reserve there would do nothing.
+fn detected(agent: &agents::Agent) -> DetectedAgent {
+    DetectedAgent {
+        name: agent.name.clone(),
+        has_usage: matches!(agent.usage, UsageKind::Codex | UsageKind::Agy),
+    }
+}
+
 pub fn probe_env() -> Probe {
     let agents = agents::all(&Config::default())
-        .into_iter()
+        .iter()
         .filter(|a| a.path.is_some())
-        .map(|a| DetectedAgent {
-            name: a.name,
-            has_usage: a.usage != UsageKind::None,
-        })
+        .map(detected)
         .collect();
     let markdown_dirs = [
         "~/notes",
@@ -370,7 +376,7 @@ mod tests {
                 },
                 DetectedAgent {
                     name: "claude".into(),
-                    has_usage: true,
+                    has_usage: false,
                 },
                 DetectedAgent {
                     name: "gemini".into(),
@@ -394,8 +400,32 @@ mod tests {
         assert!(cfg.sources.markdown.is_empty());
         assert!(text.contains("# Found notes in ~/notes"));
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(25.0));
-        assert_eq!(cfg.agents["claude"].reserve_percent, Some(25.0));
+        assert!(!cfg.agents.contains_key("claude"));
         assert!(!cfg.agents.contains_key("gemini"));
+    }
+
+    #[test]
+    fn only_agents_that_report_a_percent_get_a_reserve() {
+        let all = agents::all(&Config::default());
+        let pick = |names: &[&str]| Probe {
+            agents: all
+                .iter()
+                .filter(|a| names.contains(&a.name.as_str()))
+                .map(detected)
+                .collect(),
+            markdown_dirs: vec![],
+        };
+        let answers = InitAnswers::default();
+
+        let text = render_config(&pick(&["claude", "codex"]), &answers);
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.agents["codex"].reserve_percent, Some(20.0));
+        assert!(!cfg.agents.contains_key("claude"));
+
+        let text = render_config(&pick(&["claude"]), &answers);
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert!(cfg.agents.is_empty());
+        assert!(text.contains("# [agents.codex]"));
     }
 
     #[test]

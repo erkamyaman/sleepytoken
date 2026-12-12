@@ -229,10 +229,39 @@ fn dry_run_starts_no_agent() {
     assert!(out.status.success(), "{stdout}");
     assert!(stdout.contains("dry run"), "{stdout}");
     assert!(!root.join("notes/GRILL.md").exists());
-    assert_eq!(
-        std::fs::read_dir(&out_dir).map(|d| d.count()).unwrap_or(0),
-        0
+    assert!(!out_dir.exists());
+}
+
+#[test]
+fn dry_run_leaves_an_existing_dated_folder_untouched() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    let dated = out_dir.join(chrono::Local::now().format("%Y-%m-%d").to_string());
+    std::fs::create_dir_all(&dated).unwrap();
+    let note = dated.join("notes.txt");
+    std::fs::write(&note, "keep me").unwrap();
+
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "--dry-run",
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "keep me");
+    assert!(!dated.join("events.jsonl").exists());
+    assert_eq!(std::fs::read_dir(out_dir).unwrap().count(), 1);
 }
 
 #[test]
