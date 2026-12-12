@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A wait in fractional seconds, like Gemini's `Please retry in 15.002899939s.`, is now read and rounded up to whole seconds, so the agent waits 16 seconds instead of the default 45 minutes (#107).
 - `sleepytoken run --run-minutes 60` sets the longest single agent run for one night, instead of `run_minutes` in the config, and `--reserve 20` keeps 20% for the morning on agents that report how much is left. The night's first line shows the window, minutes per run and the task cap; each run's line shows the time left before wake; `status` shows how long until a limit resets and each agent's reserve (#62, #64 by @qinghuanandejiangshi).
 - Markdown notes: task boxes written as `+ [ ]` or `1. [ ]` are read as ideas, like `- [ ]`, and their `[x]` forms are skipped as done. Before, they were glued onto the idea above (#74).
 - `sleepytoken config` says when `notify_url` will be ignored because it has no `https://` or `http://`, instead of showing it as if it worked (#77).
@@ -24,6 +25,7 @@
 - Homebrew: `Formula/sleepytoken.rb` installs the macOS and Linux release binaries, and every release now ships a matching `sleepytoken.rb` made by `scripts/homebrew-formula.mjs` (#24, #36 by @qinghuanandejiangshi).
 - `run --dry-run` no longer creates or removes folders under `--out`. A real run skips existing dated folders even if they have no `events.jsonl` (#66).
 - `sleepytoken status | head` no longer panics when the pipe closes early. The status lines now use the same quiet exit on a broken pipe as `replay` (#111).
+- Releases: when the version is already on npm, the release workflow compares the published binaries with the ones it built and fails if they differ. Before, it passed without checking, so npm could ship macOS binaries other than the GitHub release and Homebrew (#112).
 
 ## 1.0.4 (2026-12-08)
 
