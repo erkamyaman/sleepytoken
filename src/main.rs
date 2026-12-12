@@ -94,7 +94,7 @@ enum Cmd {
     },
     #[command(about = "Show the ideas mined from your sessions, notes and trackers, ranked")]
     Ideas {
-        #[arg(long, default_value_t = 25)]
+        #[arg(long, default_value_t = 25, help = "Max number of ideas to show")]
         limit: usize,
         #[arg(long, help = "Print JSON")]
         json: bool,
@@ -107,13 +107,17 @@ enum Cmd {
         about = "Queue something for tonight. It runs before the ideas sleepytoken finds itself"
     )]
     Pin {
-        #[arg(required = true)]
+        #[arg(required = true, help = "The task to queue for the next night")]
         text: Vec<String>,
     },
     #[command(about = "Print the morning report of the latest night (or of a given folder)")]
-    Report { night: Option<PathBuf> },
+    Report {
+        #[arg(help = "Night folder (like ~/sleepytoken/2026-12-08); defaults to the latest night")]
+        night: Option<PathBuf>,
+    },
     #[command(about = "Play back a night's log in a few seconds (made for screen recordings)")]
     Replay {
+        #[arg(help = "Night folder (like ~/sleepytoken/2026-12-08); defaults to the latest night")]
         night: Option<PathBuf>,
         #[arg(
             long,
@@ -143,6 +147,9 @@ fn main() {
 
 fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = given {
+        if !p.is_dir() {
+            bail!("no night folder at {}", p.display());
+        }
         return Ok(p);
     }
     let out = cfg.out_dir();
@@ -275,7 +282,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 );
             }
             let queued = std::fs::read_to_string(night::queue_path()).unwrap_or_default();
-            let n = queued.lines().filter(|l| l.starts_with("- ")).count();
+            let n = tasks::queue_items(&queued).len();
             let remembered = tasks::load_history().len();
             if n > 0 || remembered > 0 {
                 let mut parts = Vec::new();
@@ -291,6 +298,9 @@ fn real_main(cli: Cli) -> Result<()> {
         }
         Cmd::Pin { text } => {
             let text = text.join(" ");
+            if text.trim().is_empty() {
+                bail!("nothing to pin");
+            }
             let path = night::queue_path();
             std::fs::create_dir_all(path.parent().unwrap_or(&util::state_dir()))?;
             let mut f = std::fs::OpenOptions::new()
@@ -333,5 +343,41 @@ fn real_main(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    fn assert_help(cmd: &clap::Command, path: &str) {
+        for arg in cmd.get_arguments() {
+            let id = arg.get_id().as_str();
+            if id == "help" || id == "version" {
+                continue;
+            }
+            assert!(
+                arg.get_help().is_some(),
+                "argument `{id}` in `{path}` is missing help text"
+            );
+        }
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            if name == "help" {
+                continue;
+            }
+            let next = if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{path} {name}")
+            };
+            assert_help(sub, &next);
+        }
+    }
+
+    #[test]
+    fn every_arg_has_help() {
+        assert_help(&Cli::command(), "");
     }
 }
