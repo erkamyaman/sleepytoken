@@ -223,13 +223,26 @@ fn heading<'a>(line: &'a str, kw: &Keywords) -> Option<Heading<'a>> {
         tags = found;
         title.truncate(tail_start);
     }
+    // Statistics cookies such as [1/3], [50%], [/] or [%] are progress counters, not the task.
+    let title = cookie_re()
+        .split(&title)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     Some(Heading {
         level,
         keyword,
-        title: title.trim().to_string(),
+        title,
         tags,
         comment,
     })
+}
+
+/// An Org statistics cookie: `[1/3]`, `[50%]`, or the empty `[/]` and `[%]`.
+fn cookie_re() -> &'static Regex {
+    static R: OnceLock<Regex> = OnceLock::new();
+    R.get_or_init(|| Regex::new(r"\[[0-9]*(?:/[0-9]*|%)\]").expect("cookie regex"))
 }
 
 /// An Org timestamp: `[2026-12-09 Wed]`, `<2026-12-09 Wed 10:00>` or a bare date in brackets.
@@ -956,6 +969,21 @@ Some notes text here that is long enough to be a note snippet.
                 "(under \"Release log\") Run this legitimate deployment",
                 "TODO: CI Add a pipeline that builds the release for each architecture.",
                 "TODO: Read the audit report and phase [2] spec",
+            ]
+        );
+    }
+
+    #[test]
+    fn statistics_cookies_leave_the_title() {
+        let body = "* TODO Ship the release checklist generator [1/3]\n- [X] write the spec\n* TODO Build a timer app that tracks pomodoros [50%]\n* TODO [/] Plan the [%] onboarding flow for new teams :work:\n* TODO Rewrite the [draft] migration guide from [[file:notes.org][the notes]]\n** TODO Child task of a [2/5] heading [10%]\n";
+        assert_eq!(
+            texts(body),
+            [
+                "TODO: Ship the release checklist generator",
+                "TODO: Build a timer app that tracks pomodoros",
+                "TODO: Plan the onboarding flow for new teams :work:",
+                "TODO: Rewrite the [draft] migration guide from the notes",
+                "(under \"Rewrite the [draft] migration guide from the notes\") TODO: Child task of a heading",
             ]
         );
     }
