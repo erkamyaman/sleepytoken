@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::config::{AgentOverride, Config};
 use crate::util;
@@ -267,14 +267,20 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
     }
     out.retain(|a| cfg.agents.get(&a.name).and_then(|o| o.enabled) != Some(false));
     for agent in &mut out {
-        if let Some(bin) = agent.command.first_mut()
-            && bin.starts_with("~/")
-        {
-            *bin = util::expand(bin).display().to_string();
-        }
-        agent.path = agent.command.first().and_then(|bin| util::which(bin));
+        agent.path = locate(&mut agent.command, &util::home());
     }
     out
+}
+
+/// Expands a leading `~/` in the program to `home`, then looks the program up.
+fn locate(command: &mut [String], home: &Path) -> Option<PathBuf> {
+    let bin = command.first_mut()?;
+    if let Some(rest) = bin.strip_prefix("~/") {
+        // A leftover leading separator would make `join` discard `home`.
+        let rest = rest.trim_start_matches(std::path::is_separator);
+        *bin = home.join(rest).display().to_string();
+    }
+    util::which(bin)
 }
 
 fn apply(agent: &mut Agent, over: &AgentOverride) {
@@ -326,15 +332,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tilde_in_agent_command_is_expanded() {
-        let cfg: Config =
-            toml::from_str("[agents.mine]\ncommand = [\"~/bin/my-agent\", \"{prompt}\"]\n")
-                .unwrap();
-        let agent = all(&cfg).into_iter().find(|a| a.name == "mine").unwrap();
-        assert_eq!(
-            std::path::Path::new(&agent.command[0]),
-            util::expand("~/bin/my-agent")
-        );
+    fn tilde_in_agent_command_is_found_under_home() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("my-agent");
+        std::fs::write(&bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for raw in ["~/my-agent", "~//my-agent"] {
+            let mut command = vec![raw.to_string()];
+            assert_eq!(
+                locate(&mut command, home.path()),
+                Some(bin.clone()),
+                "{raw}"
+            );
+        }
     }
 
     #[test]
