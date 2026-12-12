@@ -27,6 +27,8 @@
 - `run --dry-run` no longer creates or removes folders under `--out`. A real run skips existing dated folders even if they have no `events.jsonl` (#66).
 - `sleepytoken status | head` no longer panics when the pipe closes early. The status lines now use the same quiet exit on a broken pipe as `replay` (#111).
 - Releases: when the version is already on npm, the release workflow compares the published binaries with the ones it built and fails if they differ. Before, it passed without checking, so npm could ship macOS binaries other than the GitHub release and Homebrew (#112).
+- README: the sources table has an Apple Reminders row (open reminders from every list, skipping ones due in the past week), and the Markdown row names all six repository note files: `TODO.md`, `IDEAS.md`, `ROADMAP.md`, `BACKLOG.md`, `NOTES.md` and `PLAN.md` (#102).
+- README: the Commands table lists `sleepytoken init` (`--yes` for no questions, `--force` to overwrite) and `sleepytoken config`, and the Config section says `init` writes a starter file and `config` checks it (#101).
 
 ## 1.0.4 (2026-12-08)
 
