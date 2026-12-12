@@ -32,6 +32,7 @@
 - README: the Commands table lists `sleepytoken init` (`--yes` for no questions, `--force` to overwrite) and `sleepytoken config`, and the Config section says `init` writes a starter file and `config` checks it (#101).
 - `sleepytoken config` shows `daily_requests` as `1000 requests/day` on the agent's line. Before, an agent that set only `daily_requests`, like the Gemini example in the README, got no line at all (#117).
 - macOS and Linux: a file on `PATH` without the execute bit, like a leftover from an old install, no longer hides a working agent further down `PATH`. The lookup skips it as a shell does; before, `status` showed the agent as installed and every run failed with `Permission denied` (#109).
+- Session prompts keep code like `Option<String>` and comparisons like `a <b`. Before, anything that looked like an opening tag was cut out, up to the next `>` or to the end of the message; now a tag block is removed only when its closing tag is there or the tag closes itself (#110).
 
 ## 1.0.4 (2026-12-08)
 

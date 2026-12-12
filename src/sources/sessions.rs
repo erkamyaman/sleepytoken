@@ -325,7 +325,7 @@ pub fn strip_tagged_blocks(text: &str) -> String {
             rest = stripped;
             continue;
         }
-        if !tail.starts_with('>') {
+        if !tail.starts_with(['>', ' ', '\n']) {
             out.push('<');
             rest = after;
             continue;
@@ -359,6 +359,10 @@ mod tests {
         assert_eq!(strip_tagged_blocks(a), a);
         let b = "the sort is wrong when a <b and b <c, fix the comparator";
         assert_eq!(strip_tagged_blocks(b), b);
+        assert_eq!(
+            strip_tagged_blocks("<ide_opened_file path=\"a.rs\">a.rs</ide_opened_file>fix it"),
+            "fix it"
+        );
     }
 
     fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
