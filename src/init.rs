@@ -370,6 +370,7 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     }
     if !cfg.agents.is_empty() {
         lines.push(String::new());
+        let builtins = agents::all(&Config::default());
         for (name, over) in &cfg.agents {
             let mut notes = Vec::new();
             if over.enabled == Some(false) {
@@ -396,12 +397,16 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
             {
                 notes.push(format!("{} limit pattern(s)", patterns.len()));
             }
-            if !notes.is_empty() {
-                lines.push(format!(
-                    "  {} {}",
-                    ui::bold(&format!("{name:<8}")),
-                    ui::dim(&notes.join(" · "))
-                ));
+            let unknown = over.command.is_none() && !builtins.iter().any(|a| &a.name == name);
+            if !notes.is_empty() || unknown {
+                let mut note = ui::dim(&notes.join(" · ")).to_string();
+                if unknown {
+                    if !note.is_empty() {
+                        note.push(' ');
+                    }
+                    note.push_str(&ui::amber("(unknown agent, no command)").to_string());
+                }
+                lines.push(format!("  {} {}", ui::bold(&format!("{name:<8}")), note));
             }
         }
     }
@@ -556,6 +561,31 @@ skip = ["markdown", "my-agent", "claude"]
         let out = ui::shown(&format_show(&cfg, None).unwrap());
         assert!(out.contains("only: markdwon (unknown source)"), "{out}");
         assert!(out.contains("skip: markdown, my-agent, claude\n"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_unknown_agent_without_command() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.gemeni]
+enabled = false
+[agents.gemini]
+enabled = false
+[agents.mine]
+command = ["my-agent", "{prompt}"]
+"#,
+        )
+        .unwrap();
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert_eq!(
+            out.matches("(unknown agent, no command)").count(),
+            1,
+            "{out}"
+        );
+        assert!(
+            out.contains("disabled (unknown agent, no command)"),
+            "{out}"
+        );
     }
 
     #[test]
