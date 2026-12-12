@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, bail};
 use chrono::NaiveTime;
 
-use crate::agents;
-use crate::agents::UsageKind;
+use crate::agents::{self, UsageKind};
 use crate::config::Config;
 use crate::ui;
 use crate::util;
@@ -317,7 +316,7 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         };
         lines.push(format!("  {} {url}{note}", ui::bold("notify")));
     }
-    let mut known_sources: std::collections::HashSet<String> = [
+    const SOURCES: [&str; 10] = [
         "markdown",
         "org",
         "bear",
@@ -328,43 +327,27 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         "notion",
         "linear",
         "jira",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let agents = agents::all(&cfg);
-    for agent in &agents {
-        known_sources.insert(agent.name.clone());
-    }
-
+    ];
+    let agents = agents::all(cfg);
+    let marked = |names: &[String]| {
+        names
+            .iter()
+            .map(|name| {
+                if SOURCES.contains(&name.as_str()) || agents.iter().any(|a| &a.name == name) {
+                    name.clone()
+                } else {
+                    format!("{name} {}", ui::amber("(unknown source)"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
-        let only_unknown: Vec<String> = only
-            .iter()
-            .map(|name| {
-                if known_sources.contains(name) {
-                    name.clone()
-                } else {
-                    format!("{} (unknown source)", name)
-                }
-            })
-            .collect();
-        source_parts.push(format!("only: {}", only_unknown.join(", ")));
+        source_parts.push(format!("only: {}", marked(only)));
     }
     if !cfg.sources.skip.is_empty() {
-        let skip_unknown: Vec<String> = cfg
-            .sources
-            .skip
-            .iter()
-            .map(|name| {
-                if known_sources.contains(name) {
-                    name.clone()
-                } else {
-                    format!("{} (unknown source)", name)
-                }
-            })
-            .collect();
-        source_parts.push(format!("skip: {}", skip_unknown.join(", ")));
+        source_parts.push(format!("skip: {}", marked(&cfg.sources.skip)));
     }
     if !cfg.sources.markdown.is_empty() {
         source_parts.push(format!("markdown: {}", cfg.sources.markdown.join(", ")));
@@ -555,13 +538,13 @@ daily_requests = 0
 command = ["my-agent", "--prompt", "{prompt}"]
 [sources]
 only = ["markdwon"]
-skip = ["markdown"]
+skip = ["markdown", "my-agent", "claude"]
 "#,
         )
         .unwrap();
-        let out = format_show(&cfg, None).unwrap();
-        assert!(out.contains("only: markdwon (unknown source)"));
-        assert!(out.contains("skip: markdown"));
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert!(out.contains("only: markdwon (unknown source)"), "{out}");
+        assert!(out.contains("skip: markdown, my-agent, claude\n"), "{out}");
     }
 
     #[test]
