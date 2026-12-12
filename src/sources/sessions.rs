@@ -311,17 +311,21 @@ pub fn strip_tagged_blocks(text: &str) -> String {
     while let Some(start) = rest.find('<') {
         out.push_str(&rest[..start]);
         let after = &rest[start + 1..];
-        let name: String = after
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-            .collect();
-        let tail = &after[name.len()..];
-        if !name.is_empty() && tail.starts_with("/>") {
-            rest = &tail[2..];
+        let name_end = after
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(after.len());
+        if name_end == 0 {
+            out.push('<');
+            rest = after;
             continue;
         }
-        let opens = !name.is_empty() && tail.starts_with(['>', ' ', '\n']);
-        if !opens {
+        let name = &after[..name_end];
+        let tail = &after[name_end..];
+        if let Some(stripped) = tail.strip_prefix("/>") {
+            rest = stripped;
+            continue;
+        }
+        if !tail.starts_with('>') {
             out.push('<');
             rest = after;
             continue;
@@ -329,12 +333,10 @@ pub fn strip_tagged_blocks(text: &str) -> String {
         let close = format!("</{name}>");
         match after.find(&close) {
             Some(end) => rest = &after[end + close.len()..],
-            None => match after.find('>') {
-                Some(end) => rest = &after[end + 1..],
-                None => {
-                    rest = "";
-                }
-            },
+            None => {
+                out.push('<');
+                rest = after;
+            }
         }
     }
     out.push_str(rest);
@@ -353,6 +355,10 @@ mod tests {
             strip_tagged_blocks("<command-name>/clear</command-name>"),
             ""
         );
+        let a = "make parse_line return Option<String> from parse_line";
+        assert_eq!(strip_tagged_blocks(a), a);
+        let b = "the sort is wrong when a <b and b <c, fix the comparator";
+        assert_eq!(strip_tagged_blocks(b), b);
     }
 
     fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
