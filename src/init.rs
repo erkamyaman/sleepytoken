@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context, Result, bail};
 use chrono::NaiveTime;
 
-use crate::agents::{self, UsageKind};
+use crate::agents;
+use crate::agents::UsageKind;
 use crate::config::Config;
 use crate::ui;
 use crate::util;
@@ -302,12 +303,54 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         };
         lines.push(format!("  {} {url}{note}", ui::bold("notify")));
     }
+    let mut known_sources: std::collections::HashSet<String> = [
+        "markdown",
+        "org",
+        "bear",
+        "apple-notes",
+        "apple-reminders",
+        "repos",
+        "github",
+        "notion",
+        "linear",
+        "jira",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    let agents = agents::all(&cfg);
+    for agent in &agents {
+        known_sources.insert(agent.name.clone());
+    }
+
     let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
-        source_parts.push(format!("only: {}", only.join(", ")));
+        let only_unknown: Vec<String> = only
+            .iter()
+            .map(|name| {
+                if known_sources.contains(name) {
+                    name.clone()
+                } else {
+                    format!("{} (unknown source)", name)
+                }
+            })
+            .collect();
+        source_parts.push(format!("only: {}", only_unknown.join(", ")));
     }
     if !cfg.sources.skip.is_empty() {
-        source_parts.push(format!("skip: {}", cfg.sources.skip.join(", ")));
+        let skip_unknown: Vec<String> = cfg
+            .sources
+            .skip
+            .iter()
+            .map(|name| {
+                if known_sources.contains(name) {
+                    name.clone()
+                } else {
+                    format!("{} (unknown source)", name)
+                }
+            })
+            .collect();
+        source_parts.push(format!("skip: {}", skip_unknown.join(", ")));
     }
     if !cfg.sources.markdown.is_empty() {
         source_parts.push(format!("markdown: {}", cfg.sources.markdown.join(", ")));
@@ -477,6 +520,23 @@ limit_patterns = ["custom limit"]
         let cfg: Config =
             toml::from_str("notify_url = \"https://ntfy.sh/my-sleepytoken\"\n").unwrap();
         assert!(!format_show(&cfg, None).unwrap().contains("ignored"));
+    }
+
+    #[test]
+    fn format_show_marks_unknown_source_in_only_and_skip() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.my-agent]
+command = ["my-agent", "--prompt", "{prompt}"]
+[sources]
+only = ["markdwon"]
+skip = ["markdown"]
+"#,
+        )
+        .unwrap();
+        let out = format_show(&cfg, None).unwrap();
+        assert!(out.contains("only: markdwon (unknown source)"));
+        assert!(out.contains("skip: markdown"));
     }
 
     #[test]
