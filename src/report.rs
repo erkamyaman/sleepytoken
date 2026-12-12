@@ -19,6 +19,11 @@ fn status_word(t: &Task) -> &'static str {
     }
 }
 
+/// `1 run`, `3 runs`: the count with its noun, plural unless the count is one.
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 fn excerpt(path: &Path, lines: usize) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
     let body: Vec<&str> = text.lines().take(lines).collect();
@@ -39,12 +44,14 @@ pub fn write(
         .count();
     let runs: u32 = agents.iter().map(|a| a.runs).sum();
     let limits: u32 = agents.iter().map(|a| a.limits).sum();
+    let runs = count(runs as usize, "run", "runs");
+    let limits = count(limits as usize, "limit hit", "limits hit");
     let mut s = format!(
-        "# sleepytoken · night of {}\n\n{} → {} · {} agents · {runs} runs · {limits} limits hit · {done} done, {progress} in progress\n\n",
+        "# sleepytoken · night of {}\n\n{} → {} · {} · {runs} · {limits} · {done} done, {progress} in progress\n\n",
         start.format("%Y-%m-%d"),
         start.format("%H:%M"),
         end.format("%H:%M"),
-        agents.len(),
+        count(agents.len(), "agent", "agents"),
     );
     s.push_str("## Agents\n\n| Agent | Runs | Minutes | Limits hit | At the end |\n|---|---|---|---|---|\n");
     for a in agents {
@@ -112,7 +119,7 @@ pub fn write(
     let path = night.join("REPORT.md");
     std::fs::write(&path, s)?;
     Ok(format!(
-        "{done} done, {progress} in progress, {runs} runs, {limits} limits hit · {}",
+        "{done} done, {progress} in progress, {runs}, {limits} · {}",
         util::tilde(&path)
     ))
 }
@@ -174,6 +181,63 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    fn agent_state(name: &str, runs: u32, limits: u32) -> AgentState {
+        AgentState {
+            agent: crate::agents::Agent {
+                name: name.into(),
+                command: vec![],
+                limit_patterns: vec![],
+                sessions: vec![],
+                usage: crate::agents::UsageKind::None,
+                reserve_percent: None,
+                daily_requests: None,
+                path: None,
+            },
+            usage: crate::usage::Usage::default(),
+            blocked_until: None,
+            runs,
+            limits,
+            failures_in_row: 0,
+            retired: false,
+            minutes: 0,
+        }
+    }
+
+    #[test]
+    fn counts_of_one_are_singular() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Local::now();
+        let summary = write(dir.path(), &[], &[agent_state("solo", 1, 1)], now, now).unwrap();
+        assert!(
+            summary.starts_with("0 done, 0 in progress, 1 run, 1 limit hit · "),
+            "{summary}"
+        );
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        let header = report.lines().nth(2).unwrap();
+        assert!(
+            header.ends_with(" · 1 agent · 1 run · 1 limit hit · 0 done, 0 in progress"),
+            "{header}"
+        );
+
+        let two = [agent_state("a", 2, 0), agent_state("b", 1, 2)];
+        let summary = write(dir.path(), &[], &two, now, now).unwrap();
+        assert!(
+            summary.starts_with("0 done, 0 in progress, 3 runs, 2 limits hit · "),
+            "{summary}"
+        );
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        assert!(
+            report
+                .lines()
+                .nth(2)
+                .unwrap()
+                .contains(" · 2 agents · 3 runs · 2 limits hit · "),
+            "{report}"
+        );
+        let summary = write(dir.path(), &[], &[], now, now).unwrap();
+        assert!(summary.contains(", 0 runs, 0 limits hit · "), "{summary}");
+    }
 
     #[test]
     fn valid_notify_url_requires_http_scheme() {

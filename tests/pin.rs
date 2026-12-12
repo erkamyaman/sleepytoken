@@ -26,6 +26,58 @@ fn pin_blank_text_fails_without_writing_queue() {
     }
 }
 
+/// `pin "continue <folder>"` needs a task folder with a TASK.md; a typo fails and queues nothing (issue #150).
+#[test]
+fn pin_continue_needs_a_task_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("state");
+    let missing = tmp.path().join("nights/2026-12-11/changelog-generatr");
+    let missing_text = format!("continue {}", missing.display());
+    let out = run(&home, &["pin", &missing_text]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("no task to continue at") && stderr.contains("it has no TASK.md"),
+        "stderr: {stderr}"
+    );
+    assert!(stderr.contains("changelog-generatr"), "stderr: {stderr}");
+    assert!(!home.join("queue.md").exists(), "wrote queue.md");
+
+    // a folder that exists but is not a task folder is refused too
+    let plain = tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    let out = run(&home, &["pin", &format!("continue {}", plain.display())]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!home.join("queue.md").exists(), "wrote queue.md");
+
+    // a real task folder is queued as before
+    let task = tmp.path().join("nights/2026-12-11/changelog-generator");
+    std::fs::create_dir_all(&task).unwrap();
+    std::fs::write(
+        task.join("TASK.md"),
+        "# Changelog generator
+
+Kind: build
+",
+    )
+    .unwrap();
+    let real_text = format!("continue {}", task.display());
+    let out = run(&home, &["pin", &real_text]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let queue = std::fs::read_to_string(home.join("queue.md")).unwrap();
+    assert_eq!(
+        queue,
+        format!(
+            "- {real_text}
+"
+        )
+    );
+}
+
 fn status_stdout(home: &std::path::Path) -> String {
     let out = run(home, &["status"]);
     assert!(out.status.success());
