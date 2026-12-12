@@ -47,14 +47,20 @@ pub fn validate_wake(raw: &str) -> Result<NaiveTime> {
         .with_context(|| format!("wake time {raw:?} is not HH:MM"))
 }
 
+/// `has_usage` is true only when the agent reports a percent left, which `reserve_percent` needs.
+/// Claude's reader finds limit messages but no percent, so a reserve there would do nothing.
+fn detected(agent: &agents::Agent) -> DetectedAgent {
+    DetectedAgent {
+        name: agent.name.clone(),
+        has_usage: matches!(agent.usage, UsageKind::Codex | UsageKind::Agy),
+    }
+}
+
 pub fn probe_env() -> Probe {
     let agents = agents::all(&Config::default())
-        .into_iter()
+        .iter()
         .filter(|a| a.path.is_some())
-        .map(|a| DetectedAgent {
-            name: a.name,
-            has_usage: a.usage != UsageKind::None,
-        })
+        .map(detected)
         .collect();
     let markdown_dirs = [
         "~/notes",
@@ -99,12 +105,16 @@ pub fn render_config(probe: &Probe, answers: &InitAnswers) -> String {
     out.push_str("\n[sources]\n");
     out.push_str("# only = [\"markdown\", \"claude\", \"codex\"]\n");
     out.push_str("# skip = [\"apple-notes\", \"apple-reminders\"]\n");
-    if probe.markdown_dirs.is_empty() {
-        out.push_str("# markdown = [\"~/notes\"]\n");
-    } else {
-        let items: Vec<String> = probe.markdown_dirs.iter().map(|d| toml_string(d)).collect();
-        out.push_str(&format!("markdown = [{}]\n", items.join(", ")));
+    // Setting `markdown` replaces the default folders (Obsidian, Logseq, the Obsidian vault
+    // registry, Claude's memory files), and the folders found here are defaults already.
+    if !probe.markdown_dirs.is_empty() {
+        out.push_str(&format!(
+            "# Found notes in {}: read by default, with Obsidian, Logseq and Claude's memory.\n",
+            probe.markdown_dirs.join(", ")
+        ));
     }
+    out.push_str("# Setting markdown replaces all the default note folders.\n");
+    out.push_str("# markdown = [\"~/notes\"]\n");
     out.push_str("# repos = [\"~/code\"]\n");
 
     let usage_agents: Vec<&DetectedAgent> = probe.agents.iter().filter(|a| a.has_usage).collect();
@@ -285,7 +295,12 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         lines.push(format!("  {} {picker}", ui::bold("picker")));
     }
     if let Some(url) = &cfg.notify_url {
-        lines.push(format!("  {} {url}", ui::bold("notify")));
+        let note = if crate::report::valid_notify_url(url).is_some() {
+            String::new()
+        } else {
+            format!(" {}", ui::amber("(ignored: needs https:// or http://)"))
+        };
+        lines.push(format!("  {} {url}{note}", ui::bold("notify")));
     }
     let mut source_parts = Vec::new();
     if let Some(only) = &cfg.sources.only {
@@ -366,7 +381,7 @@ mod tests {
                 },
                 DetectedAgent {
                     name: "claude".into(),
-                    has_usage: true,
+                    has_usage: false,
                 },
                 DetectedAgent {
                     name: "gemini".into(),
@@ -387,10 +402,35 @@ mod tests {
             cfg.notify_url.as_deref(),
             Some("https://ntfy.sh/test-topic")
         );
-        assert_eq!(cfg.sources.markdown, vec!["~/notes"]);
+        assert!(cfg.sources.markdown.is_empty());
+        assert!(text.contains("# Found notes in ~/notes"));
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(25.0));
-        assert_eq!(cfg.agents["claude"].reserve_percent, Some(25.0));
+        assert!(!cfg.agents.contains_key("claude"));
         assert!(!cfg.agents.contains_key("gemini"));
+    }
+
+    #[test]
+    fn only_agents_that_report_a_percent_get_a_reserve() {
+        let all = agents::all(&Config::default());
+        let pick = |names: &[&str]| Probe {
+            agents: all
+                .iter()
+                .filter(|a| names.contains(&a.name.as_str()))
+                .map(detected)
+                .collect(),
+            markdown_dirs: vec![],
+        };
+        let answers = InitAnswers::default();
+
+        let text = render_config(&pick(&["claude", "codex"]), &answers);
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.agents["codex"].reserve_percent, Some(20.0));
+        assert!(!cfg.agents.contains_key("claude"));
+
+        let text = render_config(&pick(&["claude"]), &answers);
+        let cfg: Config = toml::from_str(&text).unwrap();
+        assert!(cfg.agents.is_empty());
+        assert!(text.contains("# [agents.codex]"));
     }
 
     #[test]
@@ -423,6 +463,20 @@ limit_patterns = ["custom limit"]
         assert!(out.contains("reserve 12.5%"));
         assert!(out.contains("sessions: ~/.codex/custom"));
         assert!(out.contains("1 limit pattern(s)"));
+        assert!(!out.contains("ignored"));
+    }
+
+    #[test]
+    fn format_show_flags_a_notify_url_that_will_be_ignored() {
+        let cfg: Config = toml::from_str("notify_url = \"ntfy.sh/my-sleepytoken\"\n").unwrap();
+        let out = ui::shown(&format_show(&cfg, None).unwrap());
+        assert!(
+            out.contains("ntfy.sh/my-sleepytoken (ignored: needs https:// or http://)"),
+            "{out}"
+        );
+        let cfg: Config =
+            toml::from_str("notify_url = \"https://ntfy.sh/my-sleepytoken\"\n").unwrap();
+        assert!(!format_show(&cfg, None).unwrap().contains("ignored"));
     }
 
     #[test]

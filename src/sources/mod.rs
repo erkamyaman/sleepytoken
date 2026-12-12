@@ -143,6 +143,15 @@ fn code_fence(line: &str) -> Option<(&str, &str)> {
     (width >= 3 && (marker != b'`' || !info.contains('`'))).then_some((&line[..width], info))
 }
 
+/// The text of a Markdown heading: 1 to 6 `#` marks, then a space or the end of the line.
+/// `#work` or `#project/sleepytoken` is an Obsidian or Logseq tag, not a heading.
+fn heading_text(line: &str) -> Option<&str> {
+    let marks = line.bytes().take_while(|&b| b == b'#').count();
+    let rest = &line[marks..];
+    ((1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
+        .then(|| rest.trim())
+}
+
 /// What follows a Markdown list marker (`-`, `*`, `+`, `1.` or `1)`) and its space, or None when
 /// the line is not a list item.
 fn after_list_marker(line: &str) -> Option<&str> {
@@ -184,8 +193,8 @@ pub fn lines_with_ideas(
         if line.is_empty() {
             continue;
         }
-        if let Some(h) = line.strip_prefix('#') {
-            heading = h.trim_start_matches('#').trim().to_string();
+        if let Some(h) = heading_text(line) {
+            heading = h.to_string();
             continue;
         }
         let item = after_list_marker(line);
@@ -212,7 +221,7 @@ pub fn lines_with_ideas(
         for next in lines.iter().skip(i + 1).take(2) {
             let next = next.trim();
             if next.is_empty()
-                || next.starts_with('#')
+                || heading_text(next).is_some()
                 || after_list_marker(next).is_some()
                 || code_fence(next).is_some()
                 || ideas::starts_like_idea(next)
@@ -264,6 +273,28 @@ mod tests {
         assert_eq!(after_list_marker("12. next"), Some("next"));
         assert_eq!(after_list_marker("---"), None);
         assert_eq!(after_list_marker("2026.12 was a year"), None);
+    }
+
+    #[test]
+    fn tag_lines_keep_the_heading_they_sit_under() {
+        let body = "## Ideas\n#work\n- a weekly digest of finished tasks by email\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].text,
+            "(under \"Ideas\") - a weekly digest of finished tasks by email"
+        );
+
+        // A tag right under an idea is not a heading, so it stays with that idea.
+        let body = "## Ideas\n- a browser extension that shows tokens left\n#project/sleepytoken\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(items.len(), 1);
+        assert!(items[0].text.ends_with("tokens left #project/sleepytoken"));
+
+        assert_eq!(heading_text("## Ideas"), Some("Ideas"));
+        assert_eq!(heading_text("#"), Some(""));
+        assert_eq!(heading_text("#work"), None);
+        assert_eq!(heading_text("####### seven marks"), None);
     }
 
     #[test]
