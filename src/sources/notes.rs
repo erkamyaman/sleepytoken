@@ -54,7 +54,10 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     }
     dirs.retain(|d| d.is_dir());
     dirs.sort();
-    dirs.dedup();
+    // `~/notes` and `~/Notes` are one folder on a case-insensitive disk, and a link is one folder
+    // under two names: keep the first spelling of each real folder.
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
     dirs
 }
 
@@ -76,6 +79,13 @@ fn obsidian_vault_dirs(registry: &Path) -> Vec<PathBuf> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .collect()
+}
+
+/// `ideas.md`, `ideas.markdown` and `TODO.MD` are all Markdown notes.
+fn is_markdown(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
 pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
@@ -103,7 +113,7 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             .flatten()
         {
             let p = entry.path();
-            if p.extension().is_some_and(|e| e == "md") && util::modified_within(p, max_age) {
+            if is_markdown(p) && util::modified_within(p, max_age) {
                 files.push((p.to_path_buf(), None));
             }
         }
@@ -319,6 +329,94 @@ fn parse_apple_reminders(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn link_dir(target: &Path, link: &Path) -> bool {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(target, link).is_ok();
+        #[cfg(windows)]
+        return std::os::windows::fs::symlink_dir(target, link).is_ok()
+            || Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .output()
+                .is_ok_and(|o| o.status.success());
+    }
+
+    #[test]
+    fn one_folder_under_two_names_is_read_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("todo.md"),
+            "- [ ] Write a changelog generator for my notes app\n",
+        )
+        .unwrap();
+        let mut names = vec![notes.clone()];
+        let link = tmp.path().join("linked-notes");
+        if link_dir(&notes, &link) {
+            names.push(link);
+        }
+        // On a case-insensitive disk (macOS, Windows) this is the same folder too.
+        let upper = tmp.path().join("NOTES");
+        if upper.is_dir() {
+            names.push(upper);
+        }
+        assert!(
+            names.len() > 1,
+            "could not make a second name for the folder"
+        );
+        let list: Vec<String> = names
+            .iter()
+            .map(|n| format!("{:?}", n.display().to_string()))
+            .collect();
+        let cfg: Config =
+            toml::from_str(&format!("[sources]\nmarkdown = [{}]\n", list.join(", "))).unwrap();
+        assert_eq!(note_dirs(&cfg).len(), 1);
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+    }
+
+    #[test]
+    fn markdown_extensions_ignore_case() {
+        for name in ["a.md", "b.markdown", "C.MD", "d.Markdown"] {
+            assert!(is_markdown(Path::new(name)), "{name}");
+        }
+        for name in ["e.txt", "f.mdx", "md", "g.md.bak"] {
+            assert!(!is_markdown(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn markdown_notes_are_read_whatever_their_extension() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(
+            notes.join("a.md"),
+            "- [ ] Add a weekly digest of finished tasks\n",
+        )
+        .unwrap();
+        std::fs::write(
+            notes.join("b.markdown"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        std::fs::write(
+            notes.join("C.MD"),
+            "- [ ] Write a changelog generator for my notes\n",
+        )
+        .unwrap();
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!(files, 3);
+        assert_eq!(items.len(), 3);
+    }
 
     #[test]
     fn parse_apple_reminders_keeps_ideas_and_skips_past_week_chores() {

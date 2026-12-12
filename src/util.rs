@@ -40,21 +40,112 @@ pub fn which(bin: &str) -> Option<PathBuf> {
         return candidate.is_file().then(|| candidate.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+    std::env::split_paths(&path).find_map(|dir| find_in(&dir, bin, cfg!(windows)))
+}
+
+const WINDOWS_EXTS: [&str; 4] = ["exe", "com", "cmd", "bat"];
+
+/// `bin` in `dir`. Windows runs only files with an executable extension, and npm puts a shell
+/// script without one next to each `.cmd` launcher, so a bare name never matches that script.
+fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
+    let runnable = Path::new(bin)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| WINDOWS_EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)));
+    if !windows || runnable {
         let full = dir.join(bin);
-        if full.is_file() {
-            return Some(full);
-        }
-        if cfg!(windows) {
-            for ext in ["exe", "cmd", "bat"] {
-                let with = full.with_extension(ext);
-                if with.is_file() {
-                    return Some(with);
-                }
+        return full.is_file().then_some(full);
+    }
+    WINDOWS_EXTS
+        .iter()
+        .map(|ext| dir.join(format!("{bin}.{ext}")))
+        .find(|p| p.is_file())
+}
+
+/// The program and first arguments that start `path`. npm installs a command on Windows as a
+/// `.cmd` launcher that runs `node <script>`, and Rust refuses to pass an argument with a line
+/// break to a batch file. Prompts have line breaks, so run node on the script directly.
+pub fn launcher(path: &Path) -> Vec<String> {
+    match npm_script(path) {
+        Some((node, script)) => vec![node.display().to_string(), script.display().to_string()],
+        None => vec![path.display().to_string()],
+    }
+}
+
+/// The lines of the `.cmd` launcher npm writes (cmd-shim), other than the one that starts node.
+const NPM_SHIM_LINES: &[&str] = &[
+    "@ECHO off",
+    "GOTO start",
+    ":find_dp0",
+    "SET dp0=%~dp0",
+    "EXIT /b",
+    ":start",
+    "SETLOCAL",
+    "CALL :find_dp0",
+    "IF EXIST \"%dp0%\\node.exe\" (",
+    "SET \"_prog=%dp0%\\node.exe\"",
+    ") ELSE (",
+    "SET \"_prog=node\"",
+    "SET PATHEXT=%PATHEXT:;.JS;=;%",
+    ")",
+];
+
+/// The script an npm launcher runs. Only a launcher that is npm's template line for line, starting
+/// the script with no node options, is taken: anything else may set up something node needs.
+fn npm_script(path: &Path) -> Option<(PathBuf, PathBuf)> {
+    static LAUNCH: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
+    let is_cmd = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+    if !is_cmd {
+        return None;
+    }
+    let text = read_text(path, 64 * 1024)?;
+    let launch = LAUNCH
+        .get_or_init(|| {
+            regex::Regex::new(
+                r#"(?i)^endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & "%_prog%"\s+"%dp0%\\([^"%]+\.[cm]?js)"\s+%\*$"#,
+            )
+            .ok()
+        })
+        .as_ref()?;
+    let mut rel = None;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if let Some(caps) = launch.captures(line) {
+            if rel.is_some() {
+                return None;
             }
+            rel = Some(caps.get(1)?.as_str());
+        } else if !NPM_SHIM_LINES.iter().any(|t| t.eq_ignore_ascii_case(line)) {
+            return None;
         }
     }
-    None
+    let dir = path.parent()?;
+    let script = rel?
+        .split('\\')
+        .filter(|part| !part.is_empty())
+        .fold(dir.to_path_buf(), |p, part| p.join(part));
+    if !script.is_file() {
+        return None;
+    }
+    let local = dir.join("node.exe");
+    let node = if local.is_file() {
+        local
+    } else {
+        which("node")?
+    };
+    Some((node, script))
+}
+
+/// The `.cmd` launcher npm writes for a script at `rel` (backslashes) under its folder.
+#[cfg(test)]
+pub(crate) fn npm_shim(rel: &str) -> String {
+    let mut text = NPM_SHIM_LINES.join("\r\n");
+    text.push_str(&format!(
+        "\r\n\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\{rel}\" %*\r\n"
+    ));
+    text
 }
 
 pub fn mtime(path: &Path) -> Option<DateTime<Local>> {
@@ -173,23 +264,92 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
+/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`.
 pub fn parse_duration(text: &str) -> Option<Duration> {
-    let text = text.trim();
-    let (num, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
-    let n: u64 = num.parse().ok()?;
-    let secs = match unit.trim() {
-        "s" => n,
-        "m" | "min" => n.checked_mul(60)?,
-        "h" => n.checked_mul(3600)?,
-        "d" => n.checked_mul(86_400)?,
-        _ => return None,
-    };
-    Some(Duration::from_secs(secs))
+    let mut rest = text.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    let mut total: u64 = 0;
+    while !rest.is_empty() {
+        let (num, tail) = rest.split_at(rest.find(|c: char| !c.is_ascii_digit())?);
+        let n: u64 = num.parse().ok()?;
+        let tail = tail.trim_start();
+        let end = tail
+            .find(|c: char| !c.is_ascii_alphabetic())
+            .unwrap_or(tail.len());
+        let (unit, tail) = tail.split_at(end);
+        let secs = match unit.to_ascii_lowercase().as_str() {
+            "s" => n,
+            "m" | "min" => n.checked_mul(60)?,
+            "h" => n.checked_mul(3600)?,
+            "d" => n.checked_mul(86_400)?,
+            _ => return None,
+        };
+        total = total.checked_add(secs)?;
+        rest = tail.trim_start();
+    }
+    Some(Duration::from_secs(total))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_lookup_skips_the_npm_shell_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("codex"), "#!/bin/sh\n").unwrap();
+        std::fs::write(tmp.path().join("codex.cmd"), "@ECHO off\n").unwrap();
+        assert_eq!(
+            find_in(tmp.path(), "codex", true),
+            Some(tmp.path().join("codex.cmd"))
+        );
+        assert_eq!(
+            find_in(tmp.path(), "codex", false),
+            Some(tmp.path().join("codex"))
+        );
+        assert_eq!(
+            find_in(tmp.path(), "codex.cmd", true),
+            Some(tmp.path().join("codex.cmd"))
+        );
+        assert_eq!(find_in(tmp.path(), "missing", true), None);
+    }
+
+    #[test]
+    fn npm_cmd_launchers_run_node_on_their_script() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let script = ["node_modules", "@openai", "codex", "bin", "codex.js"]
+            .iter()
+            .fold(dir.to_path_buf(), |p, part| p.join(part));
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "").unwrap();
+        std::fs::write(dir.join("node.exe"), "").unwrap();
+        let shim = npm_shim(r"node_modules\@openai\codex\bin\codex.js");
+        let cmd = dir.join("codex.cmd");
+        std::fs::write(&cmd, &shim).unwrap();
+        assert_eq!(
+            launcher(&cmd),
+            [
+                dir.join("node.exe").display().to_string(),
+                script.display().to_string()
+            ]
+        );
+
+        // Anything npm's template does not have stays a .cmd: node options from the script's
+        // shebang, or a wrapper that sets something up before it starts node.
+        let cases = [
+            shim.replace("\"%_prog%\"  ", "\"%_prog%\"  --require ./boot.cjs "),
+            shim.replace("SETLOCAL", "SETLOCAL\r\nSET AGENT_MODE=required"),
+            "@echo off\r\nnode \"%~dp0\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"
+                .to_string(),
+        ];
+        for text in cases {
+            std::fs::write(&cmd, &text).unwrap();
+            assert_eq!(launcher(&cmd), [cmd.display().to_string()], "{text}");
+        }
+    }
 
     #[test]
     fn slugs() {
@@ -202,6 +362,18 @@ mod tests {
         assert_eq!(parse_duration("6h"), Some(Duration::from_secs(21_600)));
         assert_eq!(parse_duration("90m"), Some(Duration::from_secs(5400)));
         assert_eq!(parse_duration("x"), None);
+        assert_eq!(parse_duration("1h30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("6H"), Some(Duration::from_secs(21_600)));
+        assert_eq!(parse_duration(" 2Min "), Some(Duration::from_secs(120)));
+        assert_eq!(parse_duration("1d6h"), Some(Duration::from_secs(108_000)));
+        assert_eq!(parse_duration("90 m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("1h 30m"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("90"), None);
+        assert_eq!(parse_duration("1h30x"), None);
+        assert_eq!(parse_duration(""), None);
+        assert_eq!(parse_duration("h"), None);
+        assert_eq!(parse_duration("99999999999999999d"), None);
+        assert_eq!(parse_duration("18446744073709551615s1s"), None);
     }
 
     #[test]
