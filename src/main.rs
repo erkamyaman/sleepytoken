@@ -275,7 +275,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 );
             }
             let queued = std::fs::read_to_string(night::queue_path()).unwrap_or_default();
-            let n = queued.lines().filter(|l| l.starts_with("- ")).count();
+            let n = tasks::queue_items(&queued).len();
             let remembered = tasks::load_history().len();
             if n > 0 || remembered > 0 {
                 let mut parts = Vec::new();
@@ -291,6 +291,9 @@ fn real_main(cli: Cli) -> Result<()> {
         }
         Cmd::Pin { text } => {
             let text = text.join(" ");
+            if text.trim().is_empty() {
+                bail!("nothing to pin");
+            }
             let path = night::queue_path();
             std::fs::create_dir_all(path.parent().unwrap_or(&util::state_dir()))?;
             let mut f = std::fs::OpenOptions::new()
