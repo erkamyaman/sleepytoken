@@ -103,7 +103,10 @@ pub fn from_pick(pick: &Pick, candidates: &[Candidate], night: &Path, taken: &[T
         .map(|n| n as usize)
         .collect();
     let used: Vec<&Candidate> = candidates.iter().filter(|c| ids.contains(&c.id)).collect();
-    let mut kind = pick.kind.clone().unwrap_or_else(|| "build".into());
+    let mut kind = pick
+        .kind
+        .as_deref()
+        .map_or_else(|| "build".into(), |k| k.trim().to_lowercase());
     if !matches!(kind.as_str(), "build" | "research" | "fix") {
         kind = "build".into();
     }
@@ -615,6 +618,43 @@ mod tests {
         assert!(t.repo.is_none());
         let t2 = from_pick(&pick, &[], night, std::slice::from_ref(&t));
         assert_eq!(t2.slug, "fix-it-2");
+    }
+
+    #[test]
+    fn pick_kinds_ignore_case_and_spaces() {
+        let night = Path::new("/tmp/night");
+        let repo_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(repo_dir.path().join(".git")).unwrap();
+        let candidate = Candidate {
+            id: 1,
+            text: "Fix the thing".into(),
+            sources: vec![],
+            locations: vec![],
+            repo: Some(repo_dir.path().to_path_buf()),
+            ended_with: None,
+            mentions: 1,
+            last_seen: String::new(),
+            score: 0.0,
+            when: chrono::Local::now(),
+        };
+        let kind_of = |kind: &str, repo: Option<&Path>| {
+            let pick = Pick {
+                title: "Thing".into(),
+                kind: Some(kind.into()),
+                repo: repo.map(|r| r.to_string_lossy().into_owned()),
+                why: None,
+                brief: None,
+                candidates: vec![],
+            };
+            from_pick(&pick, std::slice::from_ref(&candidate), night, &[]).kind
+        };
+        assert_eq!(kind_of("Research", None), "research");
+        assert_eq!(kind_of("RESEARCH", None), "research");
+        assert_eq!(kind_of(" build ", None), "build");
+        assert_eq!(kind_of("Fix", Some(repo_dir.path())), "fix");
+        // unknown kinds, and a fix without a known repo, still become build
+        assert_eq!(kind_of("Investigate", None), "build");
+        assert_eq!(kind_of("Fix", None), "build");
     }
 
     #[test]

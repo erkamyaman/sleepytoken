@@ -64,7 +64,7 @@ const BUILTINS: &[Builtin] = &[
             "Bash(npm publish:*)",
             "Bash(cargo publish:*)",
         ],
-        limits: &[r"(?i)claude ai usage limit", r"(?i)\d-hour limit"],
+        limits: &[r"(?i)claude ai usage limit"],
         sessions: &[("~/.claude/projects", &["jsonl"], None)],
         usage: UsageKind::Claude,
     },
@@ -87,7 +87,10 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "gemini",
         command: &["gemini", "--approval-mode", "yolo", "{prompt}"],
-        limits: &[r"(?i)quota", r"(?i)RESOURCE_EXHAUSTED"],
+        limits: &[
+            r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)",
+            r"(?i)RESOURCE_EXHAUSTED",
+        ],
         sessions: &[("~/.gemini/tmp", &["json"], Some("/chats/"))],
         usage: UsageKind::Gemini,
     },
@@ -172,7 +175,7 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "qwen",
         command: &["qwen", "--yolo", "{prompt}"],
-        limits: &[r"(?i)quota"],
+        limits: &[r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)"],
         sessions: &[("~/.qwen/tmp", &["json"], Some("/chats/"))],
         usage: UsageKind::None,
     },
@@ -351,25 +354,55 @@ command = ["/bin/echo"]
     }
 
     #[test]
-    fn agy_limit_patterns_ignore_ordinary_quota_mentions() {
+    fn agy_gemini_and_qwen_limit_patterns_ignore_ordinary_quota_mentions() {
         let agents = all(&Config::default());
-        let agy = agents.iter().find(|a| a.name == "agy").unwrap();
-        let matcher = crate::limits::Matcher::new(&agy.limit_patterns);
-        assert!(!matcher.hit(
-            "Implemented quota accounting. All tests pass.",
-            crate::limits::ExitStatus::Ok,
-            45,
-        ));
-        assert!(matcher.hit(
-            "Quota exceeded for model",
-            crate::limits::ExitStatus::Failed,
-            24,
-        ));
-        assert!(matcher.hit("Out of quota", crate::limits::ExitStatus::Failed, 12,));
-        assert!(matcher.hit(
-            "5-hour limit reached",
-            crate::limits::ExitStatus::Failed,
-            20,
-        ));
+        for name in ["agy", "gemini", "qwen"] {
+            let agent = agents.iter().find(|a| a.name == name).unwrap();
+            let matcher = crate::limits::Matcher::new(&agent.limit_patterns);
+            assert!(
+                !matcher.hit(
+                    "Implemented quota accounting. All tests pass.",
+                    crate::limits::ExitStatus::Ok,
+                    45,
+                ),
+                "{name}"
+            );
+            assert!(
+                !matcher.hit(
+                    "Added a per-user quota check to the upload form. Tests pass.",
+                    crate::limits::ExitStatus::Ok,
+                    60,
+                ),
+                "{name}"
+            );
+            assert!(
+                matcher.hit(
+                    "Quota exceeded for model",
+                    crate::limits::ExitStatus::Failed,
+                    24,
+                ),
+                "{name}"
+            );
+            assert!(
+                matcher.hit("Out of quota", crate::limits::ExitStatus::Failed, 12),
+                "{name}"
+            );
+            assert!(
+                matcher.hit(
+                    "Error: insufficient quota for this request",
+                    crate::limits::ExitStatus::Failed,
+                    40,
+                ),
+                "{name}"
+            );
+            assert!(
+                matcher.hit(
+                    "5-hour limit reached",
+                    crate::limits::ExitStatus::Failed,
+                    20,
+                ),
+                "{name}"
+            );
+        }
     }
 }

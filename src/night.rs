@@ -101,6 +101,9 @@ fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
 pub use crate::tasks::{queue_path, take_queue};
 
 pub fn run(cfg: &Config, opts: Options) -> Result<()> {
+    if opts.max_tasks == 0 {
+        bail!("max_tasks must be at least 1");
+    }
     let mut awake: Option<Awake> = None;
     let now = Local::now();
     let sched = &opts.schedule;

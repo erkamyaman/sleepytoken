@@ -233,6 +233,44 @@ fn dry_run_starts_no_agent() {
 }
 
 #[test]
+fn zero_max_tasks_fails_before_anything_starts() {
+    let (_tmp, root, config) = setup();
+    let out_dir = root.join("nights");
+    for extra in [
+        &["--max-tasks", "0"][..],
+        &["--max-tasks", "0", "--dry-run"][..],
+    ] {
+        let out = sleepytoken(&root, &config)
+            .args(["run", "--for", "1h", "--agents", "steady", "--out"])
+            .arg(&out_dir)
+            .args(extra)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{extra:?}: {stderr}");
+        assert!(
+            stderr.contains("max_tasks must be at least 1"),
+            "{extra:?}: {stderr}"
+        );
+        assert!(!out_dir.exists(), "{extra:?}: made a night folder");
+    }
+    // the same from the config file
+    let zero = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("max_tasks = 2", "max_tasks = 0");
+    std::fs::write(&config, zero).unwrap();
+    let out = sleepytoken(&root, &config)
+        .args(["run", "--for", "1h", "--agents", "steady", "--out"])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("max_tasks must be at least 1"), "{stderr}");
+    assert!(!out_dir.exists());
+}
+
+#[test]
 fn dry_run_leaves_an_existing_dated_folder_untouched() {
     let (_tmp, root, config) = setup();
     let out_dir = root.join("nights");

@@ -14,7 +14,7 @@ pub const COMMON_PATTERNS: &[&str] = &[
     r"(?i)too many requests",
     r"(?i)out of (?:credits|tokens|usage)",
     r"(?i)(?:weekly|daily|monthly) limit",
-    r"\b429\b",
+    r"(?i)(?:(?:error|status|code|http)(?:\s+code)?\W{0,3}|http/[\d.]+\s+)429\b",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +163,31 @@ mod tests {
     }
 
     #[test]
+    fn a_429_is_a_limit_only_as_an_http_status() {
+        let m = Matcher::new(&[]);
+        for text in [
+            "Error: 429 Too Many Requests",
+            "error 429",
+            "HTTP 429",
+            "HTTP/1.1 429 Too Many Requests",
+            "status: 429",
+            "status code 429",
+            r#"{"error": {"code": 429, "message": "slow down"}}"#,
+        ] {
+            assert!(m.hit(text, ExitStatus::Failed, 80), "{text}");
+        }
+        for text in [
+            "Fixed #429: the upload form now checks the file size.",
+            "Fix issue 429 in the upload form",
+            "Reviewed PR 429 and left two comments.",
+            "Opened pull request 429.",
+        ] {
+            assert!(!m.hit(text, ExitStatus::Ok, 80), "{text}");
+            assert!(!m.hit(text, ExitStatus::Failed, 80), "{text}");
+        }
+    }
+
+    #[test]
     fn detects_limits_only_near_the_end_or_on_failure() {
         let m = Matcher::new(&[]);
         assert!(m.hit(
@@ -209,6 +234,29 @@ mod tests {
             assert!(m.hit(text, ExitStatus::Failed, 80), "{text}");
         }
         assert!(!m.hit("Edited 3 files.", ExitStatus::Failed, 20));
+    }
+
+    #[test]
+    fn claude_hour_limit_in_a_reply_is_not_a_limit() {
+        let agents = crate::agents::all(&crate::config::Config::default());
+        let claude = agents.iter().find(|a| a.name == "claude").unwrap();
+        let m = Matcher::new(&claude.limit_patterns);
+        assert!(m.hit(
+            "5-hour limit reached ∙ resets 12:30am",
+            ExitStatus::Failed,
+            40
+        ));
+        assert!(m.hit(
+            "Claude AI usage limit reached|1796000000",
+            ExitStatus::Failed,
+            40
+        ));
+        for text in [
+            "Password reset links now expire after a 1-hour limit. Tests pass.",
+            "Added the 24-hour limit to the session cache.",
+        ] {
+            assert!(!m.hit(text, ExitStatus::Ok, 80), "{text}");
+        }
     }
 
     #[test]
