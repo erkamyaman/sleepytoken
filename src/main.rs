@@ -231,21 +231,21 @@ fn real_main(cli: Cli) -> Result<()> {
                 .collect();
             let ranked = ideas::rank(items, limit, &done_texts);
             if json {
-                println!("{}", serde_json::to_string_pretty(&ranked)?);
+                ui::safe_println!("{}", serde_json::to_string_pretty(&ranked)?);
                 return Ok(());
             }
             ui::banner(env!("CARGO_PKG_VERSION"));
             for r in &reports {
-                println!(
+                ui::safe_println!(
                     "  {} {:>5} {}",
                     ui::bold(&format!("{:<18}", r.name)),
                     r.items,
                     ui::dim(&r.note)
                 );
             }
-            println!();
+            ui::safe_println!();
             for c in &ranked {
-                println!(
+                ui::safe_println!(
                     "{} {}\n    {}",
                     ui::moon(&format!("{:>2}.", c.id)),
                     util::cut(&c.text, 110),
