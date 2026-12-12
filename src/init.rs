@@ -486,6 +486,14 @@ mod tests {
         let bad: Config = toml::from_str("wake = \"not-a-time\"\n").unwrap();
         assert!(format_show(&bad, None).is_err());
 
+        let zero: Config = toml::from_str("run_minutes = 0\n").unwrap();
+        assert_eq!(
+            format_show(&zero, None).unwrap_err().to_string(),
+            "run_minutes in config must be at least 1"
+        );
+        let one: Config = toml::from_str("run_minutes = 1\n").unwrap();
+        assert!(format_show(&one, None).is_ok());
+
         let cfg: Config = toml::from_str(
             r#"
 wake = "07:30"
@@ -518,15 +526,6 @@ daily_requests = 0
         assert!(out.contains("1000 requests/day"));
         assert!(!out.contains("qwen"));
         assert!(!out.contains("ignored"));
-    }
-
-    #[test]
-    fn format_show_validates_run_minutes() {
-        let bad: Config = toml::from_str("run_minutes = 0\n").unwrap();
-        assert!(format_show(&bad, None).is_err());
-
-        let good: Config = toml::from_str("run_minutes = 1\n").unwrap();
-        assert!(format_show(&good, None).is_ok());
     }
 
     #[test]
