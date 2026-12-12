@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `--help` describes `ideas --limit` (how many ideas to show), the `<TEXT>` of `pin` (the task for the next night) and the `[NIGHT]` of `report` and `replay` (a night's folder, like `~/sleepytoken/2026-12-08`, the latest night when left out). A test fails on any argument without help (#130).
 - Markdown notes: lists under headings like `## TODOs`, `## To-do` or `## To-Dos` are read as ideas, as under `## TODO`. Before, the plural and the hyphen kept the heading from matching (#129).
 - `sleepytoken pin " "` fails with `nothing to pin` instead of queueing an empty task, and `status` no longer counts a blank `- ` line as pinned for tonight (#131).
 - Markdown notes: `+ TODO: ...` and numbered lines like `1. Idea: ...` or `1) Idea: ...` are listed as ideas, like `- TODO: ...`. Before, only `-` and `*` lines were, unless they sat under a heading like *Ideas* (#116).
