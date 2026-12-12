@@ -143,6 +143,9 @@ fn main() {
 
 fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf> {
     if let Some(p) = given {
+        if !p.is_dir() {
+            bail!("no night folder at {}", p.display());
+        }
         return Ok(p);
     }
     let out = cfg.out_dir();
