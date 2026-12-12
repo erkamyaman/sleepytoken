@@ -284,7 +284,8 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`.
+/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`. A total of zero
+/// (`0m`, `0h0m`) is `None`: no night is that short.
 pub fn parse_duration(text: &str) -> Option<Duration> {
     let mut rest = text.trim();
     if rest.is_empty() {
@@ -308,6 +309,9 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
         };
         total = total.checked_add(secs)?;
         rest = tail.trim_start();
+    }
+    if total == 0 {
+        return None;
     }
     Some(Duration::from_secs(total))
 }
@@ -422,6 +426,10 @@ mod tests {
         assert_eq!(parse_duration("h"), None);
         assert_eq!(parse_duration("99999999999999999d"), None);
         assert_eq!(parse_duration("18446744073709551615s1s"), None);
+        assert_eq!(parse_duration("0m"), None);
+        assert_eq!(parse_duration("0h"), None);
+        assert_eq!(parse_duration("0h0m"), None);
+        assert_eq!(parse_duration("0h30m"), Some(Duration::from_secs(1800)));
     }
 
     #[test]

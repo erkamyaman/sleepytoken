@@ -301,6 +301,15 @@ fn real_main(cli: Cli) -> Result<()> {
             if text.trim().is_empty() {
                 bail!("nothing to pin");
             }
+            if let Some(folder) = text.trim().strip_prefix("continue ") {
+                let dir = util::expand(folder.trim());
+                if !dir.join("TASK.md").is_file() {
+                    bail!(
+                        "no task to continue at {} (it has no TASK.md)",
+                        dir.display()
+                    );
+                }
+            }
             let path = night::queue_path();
             std::fs::create_dir_all(path.parent().unwrap_or(&util::state_dir()))?;
             let mut f = std::fs::OpenOptions::new()
