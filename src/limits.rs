@@ -80,26 +80,30 @@ pub fn parse_reset(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> 
 
     let within = re(
         &IN,
-        r"(?i)(?:try again in|resets? in|refresh(?:es)? in|available in|retry in|wait)\s+((?:\d+\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)",
+        r"(?i)(?:try again in|resets? in|refresh(?:es)? in|available in|retry in|wait)\s+((?:\d+(?:\.\d+)?\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b[\s,and]*)+)",
     )?;
     if let Some(c) = within.captures_iter(text).last() {
         let part = re(
             &PART,
-            r"(?i)(\d+)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
+            r"(?i)(\d+(?:\.\d+)?)\s*(days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b",
         )?;
-        let mut total = Duration::zero();
+        // Sum in microseconds so decimals like 0.1h don't pick up float noise,
+        // then round the total up to whole seconds.
+        let mut micros: i64 = 0;
         for p in part.captures_iter(&c[1]) {
-            let n: i64 = p[1].parse().unwrap_or(0);
+            let n: f64 = p[1].parse().unwrap_or(0.0);
             let unit = p[2].to_ascii_lowercase();
-            total += match unit.chars().next() {
-                Some('d') => Duration::days(n),
-                Some('h') => Duration::hours(n),
-                Some('m') => Duration::minutes(n),
-                _ => Duration::seconds(n),
+            let unit_secs = match unit.chars().next() {
+                Some('d') => 86_400.0,
+                Some('h') => 3_600.0,
+                Some('m') => 60.0,
+                _ => 1.0,
             };
+            micros = micros.saturating_add((n * unit_secs * 1e6).round() as i64);
         }
-        if total > Duration::zero() {
-            return Some(now + total);
+        if micros > 0 {
+            let secs = (micros - 1) / 1_000_000 + 1;
+            return Duration::try_seconds(secs).and_then(|d| now.checked_add_signed(d));
         }
     }
 
@@ -283,6 +287,12 @@ mod tests {
         assert_eq!(t, now + Duration::minutes(150));
         let t = parse_reset("quota exceeded, retry in 45s", now).unwrap();
         assert_eq!(t, now + Duration::seconds(45));
+        let t = parse_reset("Please retry in 15.002899939s.", now).unwrap();
+        assert_eq!(t, now + Duration::seconds(16));
+        let t = parse_reset("retry in 0.5s", now).unwrap();
+        assert_eq!(t, now + Duration::seconds(1));
+        let t = parse_reset("try again in 1.5m", now).unwrap();
+        assert_eq!(t, now + Duration::seconds(90));
         let t = parse_reset("it will fully refresh in 4 hours, 58 minutes.", now).unwrap();
         assert_eq!(t, now + Duration::minutes(4 * 60 + 58));
     }

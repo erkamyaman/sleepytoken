@@ -260,7 +260,7 @@ fn real_main(cli: Cli) -> Result<()> {
             ui::banner(env!("CARGO_PKG_VERSION"));
             for agent in agents::all(&cfg) {
                 if agent.path.is_none() {
-                    println!(
+                    ui::safe_println!(
                         "  {} {}",
                         ui::dim(&format!("{:<8}", agent.name)),
                         ui::dim("not installed")
@@ -268,7 +268,7 @@ fn real_main(cli: Cli) -> Result<()> {
                     continue;
                 }
                 let usage = usage::read(&agent);
-                println!(
+                ui::safe_println!(
                     "  {} {}",
                     ui::bold(&format!("{:<8}", agent.name)),
                     night::usage_line(&agent, &usage)
@@ -285,7 +285,7 @@ fn real_main(cli: Cli) -> Result<()> {
                 if remembered > 0 {
                     parts.push(format!("{remembered} finished ideas remembered"));
                 }
-                println!("\n{} {}", ui::moon("☾"), parts.join(" · "));
+                ui::safe_println!("\n{} {}", ui::moon("☾"), parts.join(" · "));
             }
             Ok(())
         }
