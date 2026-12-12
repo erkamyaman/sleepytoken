@@ -267,6 +267,11 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
     }
     out.retain(|a| cfg.agents.get(&a.name).and_then(|o| o.enabled) != Some(false));
     for agent in &mut out {
+        if let Some(bin) = agent.command.first_mut()
+            && bin.starts_with("~/")
+        {
+            *bin = util::expand(bin).display().to_string();
+        }
         agent.path = agent.command.first().and_then(|bin| util::which(bin));
     }
     out
@@ -319,6 +324,18 @@ impl Agent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tilde_in_agent_command_is_expanded() {
+        let cfg: Config =
+            toml::from_str("[agents.mine]\ncommand = [\"~/bin/my-agent\", \"{prompt}\"]\n")
+                .unwrap();
+        let agent = all(&cfg).into_iter().find(|a| a.name == "mine").unwrap();
+        assert_eq!(
+            std::path::Path::new(&agent.command[0]),
+            util::expand("~/bin/my-agent")
+        );
+    }
 
     #[test]
     fn builtins_and_overrides() {
