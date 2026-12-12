@@ -147,11 +147,30 @@ pub fn invoke(
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("");
-        Outcome::Failed(format!(
-            "exit {}: {}",
-            status.code().unwrap_or(-1),
-            util::cut(last, 120)
-        ))
+        let how = match status.code() {
+            Some(code) => format!("exit {code}"),
+            None => signal_of(&status)
+                .map_or_else(|| "exit -1".into(), |s| format!("killed by signal {s}")),
+        };
+        Outcome::Failed(if last.is_empty() {
+            how
+        } else {
+            format!("{how}: {}", util::cut(last, 120))
+        })
+    }
+}
+
+/// The signal that ended the process, where the platform reports one.
+fn signal_of(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        status.signal()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = status;
+        None
     }
 }
 
@@ -270,6 +289,60 @@ fn stop(child: &mut std::process::Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+#[cfg(all(test, unix))]
+mod unix_tests {
+    use super::*;
+    use crate::agents::UsageKind;
+
+    fn run(script: &str) -> Outcome {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Agent {
+            name: "sh".into(),
+            command: ["sh", "-c", script, "{prompt}"].map(String::from).to_vec(),
+            limit_patterns: vec![],
+            sessions: vec![],
+            usage: UsageKind::None,
+            path: None,
+            reserve_percent: None,
+            daily_requests: None,
+        };
+        invoke(
+            &agent,
+            &Matcher::new(&[]),
+            "task",
+            tmp.path(),
+            &tmp.path().join("log.txt"),
+            Local::now() + chrono::Duration::seconds(60),
+            &mut || TickAction::Continue,
+        )
+    }
+
+    #[test]
+    fn a_failed_agent_with_no_output_reports_only_its_exit_code() {
+        assert_eq!(run("exit 3"), Outcome::Failed("exit 3".into()));
+    }
+
+    #[test]
+    fn an_agent_killed_by_a_signal_reports_the_signal() {
+        assert_eq!(
+            run("kill -KILL $$"),
+            Outcome::Failed("killed by signal 9".into())
+        );
+    }
+
+    #[test]
+    fn the_last_output_line_follows_the_reason() {
+        assert_eq!(
+            run("echo boom >&2; exit 3"),
+            Outcome::Failed("exit 3: boom".into())
+        );
+        assert_eq!(
+            run("echo oom; kill -KILL $$"),
+            Outcome::Failed("killed by signal 9: oom".into())
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

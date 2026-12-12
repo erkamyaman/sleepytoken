@@ -47,6 +47,7 @@ const WINDOWS_EXTS: [&str; 4] = ["exe", "com", "cmd", "bat"];
 
 /// `bin` in `dir`. Windows runs only files with an executable extension, and npm puts a shell
 /// script without one next to each `.cmd` launcher, so a bare name never matches that script.
+/// Unix skips files without an execute bit, like a shell does, and keeps looking down `PATH`.
 fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
     let runnable = Path::new(bin)
         .extension()
@@ -54,12 +55,31 @@ fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
         .is_some_and(|e| WINDOWS_EXTS.iter().any(|x| x.eq_ignore_ascii_case(e)));
     if !windows || runnable {
         let full = dir.join(bin);
-        return full.is_file().then_some(full);
+        if !full.is_file() {
+            return None;
+        }
+        if !windows && !is_executable(&full) {
+            return None;
+        }
+        return Some(full);
     }
     WINDOWS_EXTS
         .iter()
         .map(|ext| dir.join(format!("{bin}.{ext}")))
         .find(|p| p.is_file())
+}
+
+#[cfg(unix)]
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o111 != 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_path: &Path) -> bool {
+    true
 }
 
 /// The program and first arguments that start `path`. npm installs a command on Windows as a
@@ -301,6 +321,15 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::write(tmp.path().join("codex"), "#!/bin/sh\n").unwrap();
         std::fs::write(tmp.path().join("codex.cmd"), "@ECHO off\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                tmp.path().join("codex"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
         assert_eq!(
             find_in(tmp.path(), "codex", true),
             Some(tmp.path().join("codex.cmd"))
@@ -314,6 +343,25 @@ mod tests {
             Some(tmp.path().join("codex.cmd"))
         );
         assert_eq!(find_in(tmp.path(), "missing", true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_lookup_skips_the_non_executable_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let old = tmp.path().join("old");
+        let new = tmp.path().join("new");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("codex"), "#!/bin/sh\necho old\n").unwrap();
+        std::fs::write(new.join("codex"), "#!/bin/sh\necho done\n").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(new.join("codex"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+        }
+        assert_eq!(find_in(&old, "codex", false), None);
+        assert_eq!(find_in(&new, "codex", false), Some(new.join("codex")));
     }
 
     #[test]

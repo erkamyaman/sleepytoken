@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- An agent ended by a signal is reported as `killed by signal 9` instead of `exit -1` (on Unix), and an agent that printed nothing no longer leaves a trailing `: ` after `exit 3` (#108).
+- Markdown notes: a task cancelled as `- [-]`, the way Obsidian writes it, is skipped like a done `[x]` box, also with `+` and `1.` list markers. Before, under a heading like *Ideas* it was listed as an idea, box and all (#94).
 - A wait in fractional seconds, like Gemini's `Please retry in 15.002899939s.`, is now read and rounded up to whole seconds, so the agent waits 16 seconds instead of the default 45 minutes (#107).
 - `sleepytoken run --run-minutes 60` sets the longest single agent run for one night, instead of `run_minutes` in the config, and `--reserve 20` keeps 20% for the morning on agents that report how much is left. The night's first line shows the window, minutes per run and the task cap; each run's line shows the time left before wake; `status` shows how long until a limit resets and each agent's reserve (#62, #64 by @qinghuanandejiangshi).
 - Markdown notes: task boxes written as `+ [ ]` or `1. [ ]` are read as ideas, like `- [ ]`, and their `[x]` forms are skipped as done. Before, they were glued onto the idea above (#74).
@@ -26,6 +28,10 @@
 - `run --dry-run` no longer creates or removes folders under `--out`. A real run skips existing dated folders even if they have no `events.jsonl` (#66).
 - `sleepytoken status | head` no longer panics when the pipe closes early. The status lines now use the same quiet exit on a broken pipe as `replay` (#111).
 - Releases: when the version is already on npm, the release workflow compares the published binaries with the ones it built and fails if they differ. Before, it passed without checking, so npm could ship macOS binaries other than the GitHub release and Homebrew (#112).
+- README: the sources table has an Apple Reminders row (open reminders from every list, skipping ones due in the past week), and the Markdown row names all six repository note files: `TODO.md`, `IDEAS.md`, `ROADMAP.md`, `BACKLOG.md`, `NOTES.md` and `PLAN.md` (#102).
+- README: the Commands table lists `sleepytoken init` (`--yes` for no questions, `--force` to overwrite) and `sleepytoken config`, and the Config section says `init` writes a starter file and `config` checks it (#101).
+- `sleepytoken config` shows `daily_requests` as `1000 requests/day` on the agent's line. Before, an agent that set only `daily_requests`, like the Gemini example in the README, got no line at all (#117).
+- macOS and Linux: a file on `PATH` without the execute bit, like a leftover from an old install, no longer hides a working agent further down `PATH`. The lookup skips it as a shell does; before, `status` showed the agent as installed and every run failed with `Permission denied` (#109).
 
 ## 1.0.4 (2026-12-08)
 
