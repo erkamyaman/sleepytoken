@@ -125,7 +125,15 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           dir=$(node scripts/npm-packages.mjs "$version" npm-bin npm-out)
           if npm view "sleepytoken@$version" version > /dev/null 2>&1; then
-            echo "sleepytoken@$version is already on npm"
+            echo "sleepytoken@$version is already on npm, checking it has the binaries this run built"
+            published="$RUNNER_TEMP/published"
+            mkdir -p "$published"
+            tgz=$(npm pack "sleepytoken@$version" --pack-destination "$published" --silent)
+            tar xzf "$published/$tgz" -C "$published"
+            if ! diff -r "$dir/binaries" "$published/package/binaries"; then
+              echo "::error::sleepytoken@$version on npm has binaries this run did not build, so npm users get different binaries from the GitHub release and Homebrew. npm versions cannot be replaced: publish the next version from this workflow."
+              exit 1
+            fi
           else
             npm publish "$dir" --access public
           fi
