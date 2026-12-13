@@ -133,6 +133,16 @@ pub fn git_root(start: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Count nested Markdown blockquotes, with or without spaces between the marks.
+fn blockquote(mut line: &str) -> (usize, &str) {
+    let mut depth = 0;
+    while let Some(rest) = line.strip_prefix('>') {
+        depth += 1;
+        line = rest.trim_start();
+    }
+    (depth, line)
+}
+
 fn code_fence(line: &str) -> Option<(&str, &str)> {
     let marker = *line.as_bytes().first()?;
     if !matches!(marker, b'`' | b'~') {
@@ -164,6 +174,51 @@ fn after_list_marker(line: &str) -> Option<&str> {
     rest.starts_with([' ', '\t']).then(|| rest.trim_start())
 }
 
+/// The text of `line` outside comments, and the comment still open at its end: Obsidian's
+/// `%% ... %%` and HTML's `<!-- ... -->`, which may span lines. `open` is the closing mark of a
+/// comment left open by an earlier line. Nothing in a comment is shown in the note, so nothing in
+/// it is an idea.
+fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Option<&'static str>) {
+    let mut out = String::new();
+    let mut rest = line;
+    loop {
+        if let Some(close) = open {
+            let Some(end) = rest.find(close) else {
+                return (out, open);
+            };
+            rest = &rest[end + close.len()..];
+            open = None;
+            continue;
+        }
+        let first = [("%%", "%%"), ("<!--", "-->")]
+            .into_iter()
+            .filter_map(|(start, close)| rest.find(start).map(|at| (at, start, close)))
+            .min_by_key(|&(at, ..)| at);
+        let Some((at, start, close)) = first else {
+            out.push_str(rest);
+            return (out, None);
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at + start.len()..];
+        open = Some(close);
+    }
+}
+
+/// What follows a Logseq task marker from `markers` (`TODO Write the post`): the marker in
+/// capitals, as Logseq writes it, then a space.
+fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
+    markers.iter().find_map(|m| {
+        rest.strip_prefix(m)
+            .filter(|after| after.starts_with([' ', '\t']))
+    })
+}
+
+/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW` or
+/// `WAITING`, the markers Logseq gives a task until it is `DONE` or `CANCELED`.
+fn logseq_open_task(rest: &str) -> Option<&str> {
+    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"])
+}
+
 pub fn lines_with_ideas(
     body: &str,
     source: &str,
@@ -171,10 +226,34 @@ pub fn lines_with_ideas(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
 ) -> Vec<Item> {
+    ideas_in_lines(body, source, location, when, repo, true)
+}
+
+/// Like [`lines_with_ideas`] for plain text, such as Apple Notes, where
+/// `%%` and `<!--` are literal text and not comments.
+pub fn plain_lines_with_ideas(
+    body: &str,
+    source: &str,
+    location: &str,
+    when: DateTime<Local>,
+    repo: Option<PathBuf>,
+) -> Vec<Item> {
+    ideas_in_lines(body, source, location, when, repo, false)
+}
+
+fn ideas_in_lines(
+    body: &str,
+    source: &str,
+    location: &str,
+    when: DateTime<Local>,
+    repo: Option<PathBuf>,
+    comments: bool,
+) -> Vec<Item> {
     let mut out = Vec::new();
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
-    let mut open_fence = None;
+    let mut open_fence: Option<(usize, String)> = None;
+    let mut open_comment = None;
     let mut skip_next = false;
     let mut front_matter = lines.first().is_some_and(|l| l.trim() == "---")
         && lines.iter().skip(1).any(|l| l.trim() == "---");
@@ -183,34 +262,60 @@ pub fn lines_with_ideas(
             skip_next = false;
             continue;
         }
-        let line = raw.trim();
+        // Front matter and fences are read from the raw line, so a `%%` or
+        // `<!--` in a YAML value or a fence's info string opens no comment.
         if front_matter {
-            if i > 0 && line == "---" {
+            if i > 0 && raw.trim() == "---" {
                 front_matter = false;
             }
             continue;
         }
-        let fence = code_fence(line);
-        if let Some(open) = open_fence {
-            if let Some((marker, "")) = fence
-                && marker.starts_with(open)
+        let (depth, quoted) = blockquote(raw.trim());
+        let fence = code_fence(quoted);
+        // A quoted fence ends with its quote. Deeper quote marks inside it are literal.
+        if let Some((open_depth, open)) = &open_fence
+            && depth >= *open_depth
+        {
+            if depth == *open_depth
+                && let Some((marker, "")) = fence
+                && marker.starts_with(open.as_str())
             {
                 open_fence = None;
             }
             continue;
         }
-        if let Some((marker, _)) = fence {
-            open_fence = Some(marker);
+        open_fence = None;
+        if open_comment.is_none()
+            && let Some((marker, _)) = fence
+        {
+            open_fence = Some((depth, marker.to_string()));
+            continue;
+        }
+        let visible;
+        let line = if comments
+            && (open_comment.is_some() || quoted.contains("%%") || quoted.contains("<!--"))
+        {
+            (visible, open_comment) = outside_comments(quoted, open_comment);
+            visible.trim()
+        } else {
+            quoted
+        };
+        if let Some((marker, _)) = code_fence(line) {
+            open_fence = Some((depth, marker.to_string()));
             continue;
         }
         if line.is_empty() {
             continue;
         }
-        if let Some(h) = heading_text(line) {
+        // A heading inside a quote must not change the surrounding note's heading.
+        if depth == 0
+            && let Some(h) = heading_text(line)
+        {
             heading = h.to_string();
             continue;
         }
-        let is_setext = after_list_marker(line).is_none()
+        let is_setext = depth == 0
+            && after_list_marker(line).is_none()
             && lines.get(i + 1).is_some_and(|next| {
                 let next = next.trim();
                 !next.is_empty()
@@ -223,11 +328,20 @@ pub fn lines_with_ideas(
         }
         let item = after_list_marker(line);
         let unchecked = item
-            .and_then(|rest| rest.strip_prefix("[ ]"))
+            .and_then(|rest| {
+                // A short Logseq task is left to the line rules below, so it
+                // still counts under a heading like `# TODO`, as before.
+                rest.strip_prefix("[ ]")
+                    .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
+            })
             .map(str::trim);
-        // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94).
+        // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
+        // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
-            rest.starts_with("[x]") || rest.starts_with("[X]") || rest.starts_with("[-]")
+            rest.starts_with("[x]")
+                || rest.starts_with("[X]")
+                || rest.starts_with("[-]")
+                || logseq_marker(rest, &["DONE", "CANCELED", "CANCELLED"]).is_some()
         });
         let list_item = item.is_some() && !checked;
         let weight = match unchecked {
@@ -245,9 +359,14 @@ pub fn lines_with_ideas(
             text.push_str(&format!("(under \"{heading}\") "));
         }
         text.push_str(unchecked.unwrap_or(line));
-        for next in lines.iter().skip(i + 1).take(2) {
-            let next = next.trim();
-            if next.is_empty()
+        // A comment left open on this line hides the lines after it.
+        let continues = if open_comment.is_some() { 0 } else { 2 };
+        for next in lines.iter().skip(i + 1).take(continues) {
+            let (next_depth, next) = blockquote(next.trim());
+            if next_depth != depth
+                || next.is_empty()
+                || (depth > 0 && next.starts_with("[!"))
+                || (comments && (next.contains("%%") || next.contains("<!--")))
                 || heading_text(next).is_some()
                 || after_list_marker(next).is_some()
                 || code_fence(next).is_some()
@@ -286,6 +405,19 @@ mod tests {
         assert_eq!(items[0].location, "notes.md:2");
         assert!(items[1].text.contains("menu bar"));
 
+        let body = "> [!todo] Later\n> - [ ] Add a weekly digest of finished tasks\n> Idea: a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "callout.md", Local::now(), None);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[0].location, "callout.md:2");
+        assert_eq!(items[1].text, "Idea: a tiny menu bar token meter");
+
+        let body = "> >- [ ] Add a weekly digest\n>> of finished tasks\n> > - [x] Ship it already\n> > Idea: a tiny menu bar token meter\n>> [!note] Later\n";
+        let items = lines_with_ideas(body, "markdown", "nested.md", Local::now(), None);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[1].text, "Idea: a tiny menu bar token meter");
+
         let body = "- [ ] Add a weekly digest of finished tasks\n+ [ ] Build a tiny menu bar token meter\n1. [ ] Write a changelog generator for my notes\n+ [x] Ship the release notes page\n2) [X] Record the demo video at night\n";
         let items = lines_with_ideas(body, "markdown", "todo.md", Local::now(), None);
         let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
@@ -310,6 +442,86 @@ mod tests {
         assert_eq!(after_list_marker("12. next"), Some("next"));
         assert_eq!(after_list_marker("---"), None);
         assert_eq!(after_list_marker("2026.12 was a year"), None);
+    }
+
+    #[test]
+    fn comments_hide_their_lines() {
+        let body = "- [ ] Add a weekly digest of finished tasks\n%%\n- [ ] Port the whole app to Electron\nIdea: a cloud sync service\n%%\n<!--\n- [ ] Rewrite the notes parser in Go\n-->\n<!-- - [ ] An old task left in a one-line comment -->\n- [ ] Build a tiny menu bar token meter %% maybe as a widget %%\n- [ ] Record the demo video at night <!-- for the README\n- [ ] still in the comment -->\n```mermaid\n%% a mermaid comment, not an Obsidian one\n```\nIdea: a print layout for the report\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Add a weekly digest of finished tasks",
+                "Build a tiny menu bar token meter",
+                "Record the demo video at night",
+                "Idea: a print layout for the report",
+            ]
+        );
+        assert_eq!(items[3].location, "notes.md:16");
+    }
+
+    #[test]
+    fn comment_markers_in_front_matter_fences_and_plain_text() {
+        let texts =
+            |items: Vec<Item>| -> Vec<String> { items.into_iter().map(|i| i.text).collect() };
+        // A `<!--` in a YAML value does not hide the closing `---`.
+        let body = "---\ntitle: \"HTML <!-- syntax\"\n---\n- [ ] Add export settings to the CLI\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(texts(items), ["Add export settings to the CLI"]);
+        // A `%%` in a fence's info string does not outlive the fence.
+        let body = "```mermaid %% label\ngraph TD\n```\nIdea: Add export settings\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(texts(items), ["Idea: Add export settings"]);
+        // A comment left open does not run into the task as its continuation.
+        let body = "- [ ] Write the specification <!-- hidden\nprivate continuation\n-->\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(texts(items), ["Write the specification"]);
+        // Plain text (Apple Notes) has no comments.
+        let body = "- [ ] Explain the <!-- opener in the guide\n- [ ] Add a 50%% discount banner\n";
+        let items = plain_lines_with_ideas(body, "Apple Notes", "n", Local::now(), None);
+        assert_eq!(
+            texts(items),
+            [
+                "Explain the <!-- opener in the guide",
+                "Add a 50%% discount banner"
+            ]
+        );
+    }
+
+    #[test]
+    fn logseq_task_markers_are_open_and_closed_tasks() {
+        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
+        let items = lines_with_ideas(
+            body,
+            "markdown",
+            "journals/2026_12_13.md",
+            Local::now(),
+            None,
+        );
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Build a tool that renames screenshots by content",
+                "Write a post about the night runner",
+                "Record the demo video",
+                "Port the parser to Rust",
+                "Hear back about the API access",
+                "- TODO: plain marker line stays an idea line",
+            ]
+        );
+        assert_eq!(items[0].weight, 3.0);
+        // Under an idea heading, a short task is listed as the line it was.
+        let items = lines_with_ideas(
+            "# TODO\n- TODO Fix bug\n",
+            "markdown",
+            "n.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "(under \"TODO\") - TODO Fix bug");
     }
 
     #[test]
@@ -374,6 +586,9 @@ mod tests {
         let cases = [
             "~~~~markdown\nIdea: example inside the tilde block\n```\nIdea: still in the tilde block\n~~~\nIdea: a short fence does not close the block\n~~~~ example\nIdea: a closing fence cannot have a language\n~~~~~",
             "````markdown\nIdea: example inside the backtick block\n```\nIdea: still in the backtick block\n````",
+            "> ```markdown\n> - [ ] Example inside a quoted block\n> ```",
+            "```markdown\n> ```\nIdea: still in the outer block\n```",
+            "> ~~~\n> Idea: the fence ends with the quote",
         ];
         for fence in cases {
             let body = format!("Idea: Add export settings\n{fence}\nIdea: Add a print layout");
