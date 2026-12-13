@@ -3,6 +3,11 @@
 ## Unreleased
 
 - Markdown notes skip Logseq's internal `logseq/` folder when it contains `config.edn`. Copies in `bak/` and `version-files/` no longer inflate mention counts or bring back completed tasks (#96).
+- `ideas` now reads TODO and FIXME comments in active linked Git worktrees. Before, it counted those worktrees as repositories but skipped their comments (#97).
+- `sleepytoken config` marks each `markdown`, `org` or `repos` entry that does not exist with `(not found)`, like a mistyped `~/note` for `~/notes`. Before, it showed the path as if it were read, while the sources skipped it without a word (#135).
+- `sleepytoken config` marks an `[agents.<name>]` table that does nothing with `(unknown agent, no command)`: a mistyped built-in like `[agents.gemeni]`, or a custom agent without a `command`. Before, it showed the table as applied while the night ignored it (#134).
+- A custom agent whose command starts with `~/`, like `command = ["~/bin/my-agent", "{prompt}"]`, is found and runs, like `~` everywhere else in the config. Before, `status` showed it as `not installed` and the night skipped it (#103).
+- Bear: only notes changed in the last four months (120 days) are read, as the README says and as for Apple Notes. Before, an open box in a note from years ago was still listed (#95).
 - A package with a version in an idea, like `react@18.3.1` or `next@14.2.5`, is kept instead of shown as `[redacted]`: an email address is only hidden when it ends in a top-level domain of letters, like `.com` or `.io`. `team@example.com` is still redacted (#166).
 - Markdown notes: the lines of YAML front matter, the closing `---` included, are skipped. Before, a `next:` key, as in daily note templates, was listed as an idea with the closing `---` and the first line of the note glued on (#167).
 - `run --at 7pm` fails with `start time "7pm" is not HH:MM`. Before, a bad `--at` said `wake time`, the same as a bad `--until` or `wake` in the config, which still do (#165).
