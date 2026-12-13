@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Repository note files are found whatever their case, like `todo.md` or `Ideas.md`, and their location uses the name on disk. Before, only the upper-case names were looked up: on Linux `todo.md` was not read as a note, and on macOS its lines counted twice, once at a `TODO.md` path that does not exist (#208).
 - `run --out=~/nights` writes to `$HOME/nights`, like `out = "~/nights"` in the config. Before, the shell left a `~` after `=` as it was, so a folder named `~` was made in the current directory. A path without `~` is used as is (#230).
 - `sleepytoken config` marks a `picker` that names no agent, like a mistyped `picker = "codx"`, with `(unknown agent, not used)`. Before, it showed the name as if it were applied, while the night passed it over and let the usual order choose the agent that picks the work (#222, #227 by @cykaan).
 - `sleepytoken config` fails on `max_tasks = 0` with the same error as `sleepytoken run` (`max_tasks must be at least 1`). Before, it showed `budget 0 tasks` as if the file were fine, and the night then failed at bedtime (#215, #228 by @cykaan).
