@@ -222,6 +222,11 @@ const BUILTINS: &[Builtin] = &[
     },
 ];
 
+/// Whether `name` is one of the agents sleepytoken knows without a `command` in the config.
+pub fn is_builtin(name: &str) -> bool {
+    BUILTINS.iter().any(|b| b.name == name)
+}
+
 pub fn all(cfg: &Config) -> Vec<Agent> {
     let mut out: Vec<Agent> = BUILTINS
         .iter()
@@ -267,9 +272,19 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
     }
     out.retain(|a| cfg.agents.get(&a.name).and_then(|o| o.enabled) != Some(false));
     for agent in &mut out {
-        agent.path = agent.command.first().and_then(|bin| util::which(bin));
+        agent.path = agent.command.first().and_then(|bin| command_path(bin));
     }
     out
+}
+
+/// Where the first word of an agent's command is. `~/` is expanded first, as it is everywhere
+/// else in the config, so a custom agent at `~/bin/my-agent` is found (#103).
+fn command_path(bin: &str) -> Option<PathBuf> {
+    if bin.starts_with("~/") {
+        let path = util::expand(bin);
+        return path.is_file().then_some(path);
+    }
+    util::which(bin)
 }
 
 fn apply(agent: &mut Agent, over: &AgentOverride) {
