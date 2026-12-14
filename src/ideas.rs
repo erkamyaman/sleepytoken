@@ -148,9 +148,22 @@ pub fn base_score(item: &Item) -> f64 {
 }
 
 pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
+    // A task finished before block IDs were dropped may be remembered with
+    // its ID, as in `Fix cache bug ^alpha-bravo-charlie-delta`, while the
+    // note now reads without it. Match against the remembered text both as
+    // saved and with a trailing block ID dropped, so it stays finished.
     let done_sets: Vec<(String, HashSet<String>)> = done
         .iter()
-        .map(|d| (d.trim().to_lowercase(), words(d)))
+        .flat_map(|d| {
+            let trimmed = d.trim();
+            let normalized = crate::sources::without_block_id(trimmed);
+            let mut variants = vec![trimmed];
+            if normalized != trimmed {
+                variants.push(normalized);
+            }
+            variants
+        })
+        .map(|d| (d.to_lowercase(), words(d)))
         .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
         .collect();
     let already_done = |text: &str, set: &HashSet<String>| -> bool {
@@ -359,6 +372,25 @@ mod tests {
             ),
         ];
         let done = vec!["menu bar moon that shows tokens left".to_string()];
+        let ranked = rank(items, 10, &done);
+        assert_eq!(ranked.len(), 1);
+        assert!(ranked[0].text.contains("usage limits"));
+    }
+
+    #[test]
+    fn drops_finished_ideas_remembered_with_a_block_id() {
+        // Finished before block IDs were dropped, so history still carries
+        // the ID the note no longer shows.
+        let items = vec![
+            item("Fix cache bug", "markdown", 3.0, 1),
+            item(
+                "research usage limits of every coding agent",
+                "codex session",
+                2.0,
+                2,
+            ),
+        ];
+        let done = vec!["Fix cache bug ^alpha-bravo-charlie-delta".to_string()];
         let ranked = rank(items, 10, &done);
         assert_eq!(ranked.len(), 1);
         assert!(ranked[0].text.contains("usage limits"));

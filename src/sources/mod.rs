@@ -223,7 +223,7 @@ fn logseq_open_task(rest: &str) -> Option<&str> {
 /// letters, digits and `-`, as in `Write the release notes ^release-notes`.
 /// Obsidian hides the ID when the note is shown, so it is not part of the
 /// idea. A `^` elsewhere, as in `2^10` or `^ see above`, stays.
-fn without_block_id(text: &str) -> &str {
+pub(crate) fn without_block_id(text: &str) -> &str {
     let Some((before, id)) = text.rsplit_once(" ^") else {
         return text;
     };
@@ -244,7 +244,19 @@ pub fn lines_with_ideas(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
 ) -> Vec<Item> {
-    ideas_in_lines(body, source, location, when, repo, true)
+    ideas_in_lines(body, source, location, when, repo, true, true)
+}
+
+/// Like [`lines_with_ideas`] for Bear notes, where a trailing `^ERROR` is
+/// literal text, not an Obsidian block ID, so it stays.
+pub fn bear_lines_with_ideas(
+    body: &str,
+    source: &str,
+    location: &str,
+    when: DateTime<Local>,
+    repo: Option<PathBuf>,
+) -> Vec<Item> {
+    ideas_in_lines(body, source, location, when, repo, true, false)
 }
 
 /// Like [`lines_with_ideas`] for plain text, such as Apple Notes, where
@@ -256,7 +268,7 @@ pub fn plain_lines_with_ideas(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
 ) -> Vec<Item> {
-    ideas_in_lines(body, source, location, when, repo, false)
+    ideas_in_lines(body, source, location, when, repo, false, false)
 }
 
 fn ideas_in_lines(
@@ -266,6 +278,7 @@ fn ideas_in_lines(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
     comments: bool,
+    block_ids: bool,
 ) -> Vec<Item> {
     let mut out = Vec::new();
     let lines: Vec<&str> = body.lines().collect();
@@ -345,21 +358,21 @@ fn ideas_in_lines(
             continue;
         }
         let item = after_list_marker(line);
-        let unchecked = item
+        let unchecked_raw = item
             .and_then(|rest| {
                 // A short Logseq task is left to the line rules below, so it
                 // still counts under a heading like `# TODO`, as before.
                 rest.strip_prefix("[ ]")
                     .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
             })
-            .map(str::trim)
-            .map(|rest| {
-                if comments {
-                    without_block_id(rest)
-                } else {
-                    rest
-                }
-            });
+            .map(str::trim);
+        let unchecked = unchecked_raw.map(|rest| {
+            if block_ids {
+                without_block_id(rest)
+            } else {
+                rest
+            }
+        });
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -369,7 +382,9 @@ fn ideas_in_lines(
                 || logseq_marker(rest, &["DONE", "CANCELED", "CANCELLED"]).is_some()
         });
         let list_item = item.is_some() && !checked;
-        let weight = match unchecked {
+        // Eligibility uses the text as written, before a block ID is
+        // dropped: `Fix bug ^id` counted before, so it still counts.
+        let weight = match unchecked_raw {
             Some(rest) if rest.len() >= 8 => 3.0,
             Some(_) => 0.0,
             None if ideas::starts_like_idea(line) => 2.5,
@@ -384,7 +399,7 @@ fn ideas_in_lines(
             text.push_str(&format!("(under \"{heading}\") "));
         }
         text.push_str(unchecked.unwrap_or_else(|| {
-            if comments {
+            if block_ids {
                 without_block_id(line)
             } else {
                 line
@@ -392,6 +407,7 @@ fn ideas_in_lines(
         }));
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
+        let mut continuations = Vec::new();
         for next in lines.iter().skip(i + 1).take(continues) {
             let (next_depth, next) = blockquote(next.trim());
             if next_depth != depth
@@ -405,8 +421,18 @@ fn ideas_in_lines(
             {
                 break;
             }
+            continuations.push(next);
+        }
+        let last = continuations.len().checked_sub(1);
+        for (at, next) in continuations.iter().enumerate() {
             text.push(' ');
-            text.push_str(next);
+            // A block ID sits at the end of the whole block, so only the
+            // final continuation line can carry one.
+            text.push_str(if block_ids && Some(at) == last {
+                without_block_id(next)
+            } else {
+                next
+            });
         }
         out.push(Item {
             source: source.to_string(),
@@ -482,6 +508,26 @@ mod tests {
                 "Idea: a tiny menu bar token meter",
                 "Check that 2^10 rows fit on the page",
                 "Look at the plan ^ see above",
+            ]
+        );
+
+        // Dropping the ID must not make a task too short to count: as
+        // written it passed the length check, so it still does.
+        let body = "## Production backlog\n- [ ] Fix bug ^id\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["(under \"Production backlog\") Fix bug"]);
+
+        // A block ID at the end of a continuation line is dropped too, but
+        // one in the middle of the block is literal text and stays.
+        let body = "- [ ] Build a weekly digest\n  for the dashboard ^digest\n- [ ] Build a weekly digest\n  for the ^dashboard\n  and the team\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Build a weekly digest for the dashboard",
+                "Build a weekly digest for the ^dashboard and the team",
             ]
         );
 
