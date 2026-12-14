@@ -6,7 +6,7 @@
 //! read-only with the SQLite built into sleepytoken: OpenCode 2 has no `opencode db` query command,
 //! and `sqlite3` may not be installed.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -212,30 +212,19 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
             > 0;
     let mut turns = Vec::new();
     if v2 {
-        // The copies are collected once, not matched again for every row: OpenCode's tables have
-        // no index on `session_message.session_id` to make that lookup cheap.
-        let copied = if forks {
-            fork_copies(&tx, since)?
-        } else {
-            HashMap::new()
-        };
-        turns.extend(rows(
-            &tx,
-            &format!("{V2_USERS}{NEWEST_FIRST}"),
-            since,
-            &copied,
-        )?);
+        let not_copied = if forks { NOT_A_FORK_COPY } else { "" };
         let assistant = if tables.contains("session_part") {
             V2_ASSISTANT_PARTS
         } else {
             V2_ASSISTANT
         };
-        turns.extend(rows(
-            &tx,
-            &format!("{assistant}{NEWEST_FIRST}"),
-            since,
-            &copied,
-        )?);
+        for sql in [V2_USERS, assistant] {
+            turns.extend(rows(
+                &tx,
+                &format!("{sql}{not_copied}{NEWEST_FIRST}"),
+                since,
+            )?);
+        }
     }
     if v1 {
         // A session OpenCode 2 has moved to `session_v2` is read there only.
@@ -246,42 +235,13 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
         } else {
             V1_TURNS.to_string()
         };
-        turns.extend(rows(
-            &tx,
-            &format!("{sql}{NEWEST_FIRST_V1}"),
-            since,
-            &HashMap::new(),
-        )?);
+        turns.extend(rows(&tx, &format!("{sql}{NEWEST_FIRST_V1}"), since)?);
     }
     tx.commit()?;
     Ok(turns)
 }
 
-/// The times of the parent messages each fork copied, by the fork's session id. A fork copies
-/// its parent's messages, times included, and names the parent in `fork_session_id`.
-fn fork_copies(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<String, HashSet<i64>>> {
-    let mut stmt = conn.prepare(
-        "SELECT f.id, pm.time_created FROM session_v2 f \
-         JOIN session_message pm ON pm.session_id = f.fork_session_id \
-         WHERE f.fork_session_id IS NOT NULL AND pm.time_created >= ?1",
-    )?;
-    let mut found = stmt.query_map([since], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
-    })?;
-    let mut out: HashMap<String, HashSet<i64>> = HashMap::new();
-    for row in found.by_ref() {
-        let (fork, at) = row?;
-        out.entry(fork).or_default().insert(at);
-    }
-    Ok(out)
-}
-
-fn rows(
-    conn: &Connection,
-    sql: &str,
-    since: i64,
-    copied: &HashMap<String, HashSet<i64>>,
-) -> rusqlite::Result<Vec<Turn>> {
+fn rows(conn: &Connection, sql: &str, since: i64) -> rusqlite::Result<Vec<Turn>> {
     let mut stmt = conn.prepare(sql)?;
     let mut found = stmt.query_map([since], |r| {
         Ok((
@@ -303,14 +263,6 @@ fn rows(
             continue;
         };
         if !matches!(role.as_str(), "user" | "assistant") || text.trim().is_empty() {
-            continue;
-        }
-        // A copy of a parent message is not this fork's own work, whether or not the parent is
-        // read itself: a fork of an archived session keeps only the prompts added after the fork.
-        if copied
-            .get(&session)
-            .is_some_and(|times| times.contains(&at))
-        {
             continue;
         }
         out.push(Turn {
@@ -364,6 +316,13 @@ macro_rules! v2_messages {
         )
     };
 }
+
+/// A fork copies its parent's messages, times included, and names the parent in
+/// `fork_session_id`. A copy is not the fork's own work, whether or not the parent is read
+/// itself: a fork of an archived session keeps only what was added after the fork. The lookup
+/// uses OpenCode's `(session_id, time_created)` index on `session_message`.
+const NOT_A_FORK_COPY: &str = " AND NOT EXISTS (SELECT 1 FROM session_message pm \
+     WHERE pm.session_id = s.fork_session_id AND pm.time_created = m.time_created)";
 
 /// Newest first, so the row budget keeps the newest turns of a database too large to read whole;
 /// `sessions` puts them back in order.
