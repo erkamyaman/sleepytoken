@@ -495,7 +495,7 @@ mod tests {
             concat!("hf_", "abcdefghijklmnopqrstuvwxyz123456"),
             "AIzaabcdefghijklmnopqrstuvwxyz0123456",
             "Bearer abcdefghijklmnopqrstuv",
-            "Authorization: Basic YWRtaW46aHVudGVyMg==",
+            concat!("Authorization: Basic ", "YWRtaW46", "aHVudGVyMg=="),
             "password: hunter2hunter2",
             concat!("SECRET_", "KEY=", "Zq7pL2xV", "w9TnR4bK"),
             concat!("PRIVATE_", "KEY: ", "9fK2mQ7x", "Lp3RtW8v"),
