@@ -6,7 +6,7 @@
 //! read-only with the SQLite built into sleepytoken: OpenCode 2 has no `opencode db` query command,
 //! and `sqlite3` may not be installed.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -201,15 +201,41 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
     let has = |names: &[&str]| names.iter().all(|n| tables.contains(*n));
     let v2 = has(&["session_v2", "session_message"]);
     let v1 = has(&["session", "message", "part"]);
+    // OpenCode 2 databases from before forks have no `fork_session_id` to match a copy on.
+    let forks = v2
+        && tx
+            .prepare(
+                "SELECT count(*) FROM pragma_table_info('session_v2') \
+                 WHERE name = 'fork_session_id'",
+            )?
+            .query_row([], |r| r.get::<_, i64>(0))?
+            > 0;
     let mut turns = Vec::new();
     if v2 {
-        turns.extend(rows(&tx, &format!("{V2_USERS}{NEWEST_FIRST}"), since)?);
+        // The copies are collected once, not matched again for every row: OpenCode's tables have
+        // no index on `session_message.session_id` to make that lookup cheap.
+        let copied = if forks {
+            fork_copies(&tx, since)?
+        } else {
+            HashMap::new()
+        };
+        turns.extend(rows(
+            &tx,
+            &format!("{V2_USERS}{NEWEST_FIRST}"),
+            since,
+            &copied,
+        )?);
         let assistant = if tables.contains("session_part") {
             V2_ASSISTANT_PARTS
         } else {
             V2_ASSISTANT
         };
-        turns.extend(rows(&tx, &format!("{assistant}{NEWEST_FIRST}"), since)?);
+        turns.extend(rows(
+            &tx,
+            &format!("{assistant}{NEWEST_FIRST}"),
+            since,
+            &copied,
+        )?);
     }
     if v1 {
         // A session OpenCode 2 has moved to `session_v2` is read there only.
@@ -220,13 +246,42 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
         } else {
             V1_TURNS.to_string()
         };
-        turns.extend(rows(&tx, &format!("{sql}{NEWEST_FIRST_V1}"), since)?);
+        turns.extend(rows(
+            &tx,
+            &format!("{sql}{NEWEST_FIRST_V1}"),
+            since,
+            &HashMap::new(),
+        )?);
     }
     tx.commit()?;
     Ok(turns)
 }
 
-fn rows(conn: &Connection, sql: &str, since: i64) -> rusqlite::Result<Vec<Turn>> {
+/// The times of the parent messages each fork copied, by the fork's session id. A fork copies
+/// its parent's messages, times included, and names the parent in `fork_session_id`.
+fn fork_copies(conn: &Connection, since: i64) -> rusqlite::Result<HashMap<String, HashSet<i64>>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.id, pm.time_created FROM session_v2 f \
+         JOIN session_message pm ON pm.session_id = f.fork_session_id \
+         WHERE f.fork_session_id IS NOT NULL AND pm.time_created >= ?1",
+    )?;
+    let mut found = stmt.query_map([since], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })?;
+    let mut out: HashMap<String, HashSet<i64>> = HashMap::new();
+    for row in found.by_ref() {
+        let (fork, at) = row?;
+        out.entry(fork).or_default().insert(at);
+    }
+    Ok(out)
+}
+
+fn rows(
+    conn: &Connection,
+    sql: &str,
+    since: i64,
+    copied: &HashMap<String, HashSet<i64>>,
+) -> rusqlite::Result<Vec<Turn>> {
     let mut stmt = conn.prepare(sql)?;
     let mut found = stmt.query_map([since], |r| {
         Ok((
@@ -248,6 +303,14 @@ fn rows(conn: &Connection, sql: &str, since: i64) -> rusqlite::Result<Vec<Turn>>
             continue;
         };
         if !matches!(role.as_str(), "user" | "assistant") || text.trim().is_empty() {
+            continue;
+        }
+        // A copy of a parent message is not this fork's own work, whether or not the parent is
+        // read itself: a fork of an archived session keeps only the prompts added after the fork.
+        if copied
+            .get(&session)
+            .is_some_and(|times| times.contains(&at))
+        {
             continue;
         }
         out.push(Turn {

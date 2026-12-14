@@ -343,6 +343,57 @@ fn skips_subagents_archived_forks_and_old_sessions() {
     d.v2_session(session("ses_fork2", None, Some("ses_main"), None, t + 30));
     d.v2_message("g1", "ses_fork2", "user", 1, t + 1, &user(prompt));
 
+    // The parent is archived, but its fork is still open: the copies stay out too, which the
+    // archived parent's own exclusion from the queries cannot show.
+    d.v2_session(session("ses_arch_main", None, None, Some(t + 100), t + 70));
+    d.v2_message(
+        "h1",
+        "ses_arch_main",
+        "user",
+        1,
+        t + 71,
+        &user("an archived idea with a live fork"),
+    );
+    d.v2_message(
+        "h2",
+        "ses_arch_main",
+        "assistant",
+        2,
+        t + 72,
+        &assistant(json!([{ "type": "text", "text": "Answered before archiving." }])),
+    );
+    d.v2_session(session(
+        "ses_fork3",
+        None,
+        Some("ses_arch_main"),
+        None,
+        t + 110,
+    ));
+    d.v2_message(
+        "h3",
+        "ses_fork3",
+        "user",
+        1,
+        t + 71,
+        &user("an archived idea with a live fork"),
+    );
+    d.v2_message(
+        "h4",
+        "ses_fork3",
+        "assistant",
+        2,
+        t + 72,
+        &assistant(json!([{ "type": "text", "text": "Answered before archiving." }])),
+    );
+    d.v2_message(
+        "h5",
+        "ses_fork3",
+        "user",
+        3,
+        t + 120,
+        &user("continue from the archived idea"),
+    );
+
     d.v2_session(session("ses_sub", Some("ses_main"), None, None, t + 40));
     d.v2_message(
         "s1",
@@ -377,13 +428,31 @@ fn skips_subagents_archived_forks_and_old_sessions() {
     assert_eq!(
         users,
         [
+            &"continue from the archived idea".to_string(),
             &"try the toggle as a switch instead".to_string(),
             &prompt.to_string()
         ],
-        "the fork's own prompt, newest session first, and the parent's prompt once"
+        "each fork's own prompt, newest session first, and the parent's prompt once"
+    );
+    let fork3 = found
+        .iter()
+        .map(|(_, s)| s)
+        .find(|s| {
+            s.users
+                .iter()
+                .any(|u| u == "continue from the archived idea")
+        })
+        .expect("the fork of the archived session");
+    assert_eq!(
+        fork3.last_assistant, None,
+        "the copied reply is not the new prompt's ending"
+    );
+    assert!(
+        !format!("{found:?}").contains("an archived idea with a live fork"),
+        "the archived parent's prompt, copied into its fork, is skipped"
     );
     // The window counts days: with 60 the old session is in it.
-    assert_eq!(read(&d.path, 60).unwrap().len(), 3);
+    assert_eq!(read(&d.path, 60).unwrap().len(), 4);
 }
 
 #[test]
