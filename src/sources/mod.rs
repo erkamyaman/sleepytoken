@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
@@ -219,6 +220,61 @@ fn logseq_open_task(rest: &str) -> Option<&str> {
     logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"])
 }
 
+/// `text` without the dates and priority of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
+/// start and `➕` created, each with a `YYYY-MM-DD` date, and `🔺 ⏫ 🔼 🔽 ⏬` for priority. They are
+/// metadata the plugin keeps at the end of the line, not part of the idea, and they change each
+/// time the task is rescheduled. Any other emoji, and a sign with no date after it, stay.
+fn without_task_signs(text: &str) -> Cow<'_, str> {
+    const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
+    const PRIORITY_SIGNS: [char; 5] = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+    // Emoji may carry a variation selector right after them.
+    fn after_sign(rest: &str) -> &str {
+        rest.strip_prefix('\u{fe0f}').unwrap_or(rest)
+    }
+    fn date_len(rest: &str) -> Option<usize> {
+        let date = rest.get(..10)?;
+        let shaped = date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+        (shaped && !rest[10..].starts_with(|c: char| c.is_ascii_digit())).then_some(10)
+    }
+    if !text.contains(|c| DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c)) {
+        return Cow::Borrowed(text);
+    }
+    let mut kept = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let dropped = if PRIORITY_SIGNS.contains(&c) {
+            Some(after_sign(after))
+        } else if DATE_SIGNS.contains(&c) {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            date_len(spaced).map(|n| &spaced[n..])
+        } else {
+            None
+        };
+        match dropped {
+            Some(next) => {
+                changed = true;
+                rest = next;
+            }
+            None => {
+                kept.push(c);
+                rest = after;
+            }
+        }
+    }
+    if !changed {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(kept.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 pub fn lines_with_ideas(
     body: &str,
     source: &str,
@@ -334,7 +390,7 @@ fn ideas_in_lines(
                 rest.strip_prefix("[ ]")
                     .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
             })
-            .map(str::trim);
+            .map(|task| without_task_signs(task.trim()));
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -344,7 +400,7 @@ fn ideas_in_lines(
                 || logseq_marker(rest, &["DONE", "CANCELED", "CANCELLED"]).is_some()
         });
         let list_item = item.is_some() && !checked;
-        let weight = match unchecked {
+        let weight = match unchecked.as_deref() {
             Some(rest) if rest.len() >= 8 => 3.0,
             Some(_) => 0.0,
             None if ideas::starts_like_idea(line) => 2.5,
@@ -358,7 +414,7 @@ fn ideas_in_lines(
         if !heading.is_empty() {
             text.push_str(&format!("(under \"{heading}\") "));
         }
-        text.push_str(unchecked.unwrap_or(line));
+        text.push_str(unchecked.as_deref().unwrap_or(line));
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
         for next in lines.iter().skip(i + 1).take(continues) {
@@ -375,7 +431,11 @@ fn ideas_in_lines(
                 break;
             }
             text.push(' ');
-            text.push_str(next);
+            if unchecked.is_some() {
+                text.push_str(&without_task_signs(next));
+            } else {
+                text.push_str(next);
+            }
         }
         out.push(Item {
             source: source.to_string(),
@@ -404,6 +464,20 @@ mod tests {
         assert!(items[0].text.contains("under \"Plans\""));
         assert_eq!(items[0].location, "notes.md:2");
         assert!(items[1].text.contains("menu bar"));
+
+        // Obsidian Tasks dates and priorities are not part of the idea (#206). Other emoji stay.
+        let body = "- [ ] Write the release notes for the beta 📅 2026-12-18 ⏫\n- [ ] Build a tiny menu bar token meter ➕ 2026-12-01 ⏳ 2026-12-20 🔽\n- [ ] 🔺 Ship the 🚀 launch post 🛫 2026-12-15\n- [ ] Plan the 📅 sprint review for next week\n- [ ] ⏫ 📅 2026-12-18\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Build a tiny menu bar token meter",
+                "Ship the 🚀 launch post",
+                "Plan the 📅 sprint review for next week",
+            ]
+        );
 
         let body = "> [!todo] Later\n> - [ ] Add a weekly digest of finished tasks\n> Idea: a tiny menu bar token meter\n";
         let items = lines_with_ideas(body, "markdown", "callout.md", Local::now(), None);
@@ -599,6 +673,37 @@ mod tests {
                 ["Idea: Add export settings", "Idea: Add a print layout"]
             );
         }
+    }
+
+    #[test]
+    fn task_signs_are_dropped_wherever_they_sit() {
+        assert_eq!(without_task_signs("Plain task"), "Plain task");
+        assert_eq!(
+            without_task_signs("⏫ Write notes 📅 2026-12-18"),
+            "Write notes"
+        );
+        assert_eq!(
+            without_task_signs("Write notes 📅2026-12-18"),
+            "Write notes"
+        );
+        assert_eq!(
+            without_task_signs("Write 📅\u{fe0f} 2026-12-18 notes ⏳ 2026-12-20"),
+            "Write notes"
+        );
+        // A date sign with no date after it, or a date with extra digits, stays.
+        assert_eq!(without_task_signs("Write 📅 soon"), "Write 📅 soon");
+        assert_eq!(
+            without_task_signs("Write 📅 2026-12-181"),
+            "Write 📅 2026-12-181"
+        );
+        // The continuation line of a task is cleaned too.
+        let body =
+            "- [ ] Write the release notes for the beta\n  see the changelog 📅 2026-12-18 🔼\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        assert_eq!(
+            items[0].text,
+            "Write the release notes for the beta see the changelog"
+        );
     }
 
     #[test]
