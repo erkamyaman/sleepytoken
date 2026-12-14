@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Local};
@@ -5,6 +6,7 @@ use chrono::{DateTime, Local};
 use crate::agents::Agent;
 use crate::config::Config;
 use crate::ideas;
+use crate::report::count;
 
 pub mod notes;
 pub mod org;
@@ -51,7 +53,7 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
             add(
                 &format!("{} sessions", agent.name),
                 found,
-                format!("{files} files"),
+                count(files, "file", "files"),
             );
         }
     }
@@ -60,36 +62,40 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
     if cfg.source_on("markdown") {
         let (found, files) = notes::markdown(cfg, &repo_list);
         if files > 0 {
-            add("markdown notes", found, format!("{files} files"));
+            add("markdown notes", found, count(files, "file", "files"));
         }
     }
     if cfg.source_on("org") {
         let (found, files) = org::org(cfg);
         if files > 0 {
-            add("org notes", found, format!("{files} files"));
+            add("org notes", found, count(files, "file", "files"));
         }
     }
     if cfg.source_on("bear")
         && let Some((found, n)) = notes::bear()
     {
-        add("Bear", found, format!("{n} notes"));
+        add("Bear", found, count(n, "note", "notes"));
     }
     if cfg.source_on("apple-notes")
         && let Some((found, n)) = notes::apple_notes()
     {
-        add("Apple Notes", found, format!("{n} notes"));
+        add("Apple Notes", found, count(n, "note", "notes"));
     }
     if cfg.source_on("apple-reminders")
         && let Some((found, n)) = notes::apple_reminders()
     {
-        add("Apple Reminders", found, format!("{n} reminders"));
+        add("Apple Reminders", found, count(n, "reminder", "reminders"));
     }
     if cfg.source_on("repos") && !repo_list.is_empty() {
         let found = repos::todos(&repo_list, cfg.days());
-        add("TODO comments", found, format!("{} repos", repo_list.len()));
+        add(
+            "TODO comments",
+            found,
+            count(repo_list.len(), "repo", "repos"),
+        );
         let (found, n) = repos::aider(&repo_list, cfg.days());
         if n > 0 {
-            add("aider history", found, format!("{n} repos"));
+            add("aider history", found, count(n, "repo", "repos"));
         }
     }
     if cfg.source_on("github")
@@ -158,8 +164,19 @@ fn code_fence(line: &str) -> Option<(&str, &str)> {
 fn heading_text(line: &str) -> Option<&str> {
     let marks = line.bytes().take_while(|&b| b == b'#').count();
     let rest = &line[marks..];
-    ((1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
-        .then(|| rest.trim())
+    if !(1..=6).contains(&marks) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    // Markdown allows an optional closing run of `#` marks, preceded by a space or tab:
+    // `## Ideas ##` is the heading `Ideas`, but the `#` in `## Learn C#` is part of a word.
+    let text = rest.trim_end();
+    let closing = text.bytes().rev().take_while(|&b| b == b'#').count();
+    let before = &text[..text.len() - closing];
+    if closing > 0 && before.ends_with([' ', '\t']) {
+        Some(before.trim())
+    } else {
+        Some(text.trim())
+    }
 }
 
 /// What follows a Markdown list marker (`-`, `*`, `+`, `1.` or `1)`) and its space, or None when
@@ -204,6 +221,16 @@ fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Opti
     }
 }
 
+/// A Markdown thematic break: three or more `-`, `*` or `_` of one kind, with
+/// optional spaces between them (`---`, `***`, `* * *`).
+fn thematic_break(line: &str) -> bool {
+    let mut marks = line.chars().filter(|c| !matches!(c, ' ' | '\t'));
+    let Some(first) = marks.next() else {
+        return false;
+    };
+    matches!(first, '-' | '*' | '_') && marks.clone().count() >= 2 && marks.all(|c| c == first)
+}
+
 /// What follows a Logseq task marker from `markers` (`TODO Write the post`): the marker in
 /// capitals, as Logseq writes it, then a space.
 fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
@@ -216,7 +243,129 @@ fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
 /// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW` or
 /// `WAITING`, the markers Logseq gives a task until it is `DONE` or `CANCELED`.
 fn logseq_open_task(rest: &str) -> Option<&str> {
-    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"])
+    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"]).map(without_priority)
+}
+
+/// `task` without a Logseq priority like `[#A]` right at its start. Logseq writes it after the
+/// marker (`TODO [#A] Write the post`); it is metadata, not part of the idea.
+fn without_priority(task: &str) -> &str {
+    let task = task.trim_start();
+    let mut chars = task.chars();
+    if chars.next() == Some('[')
+        && chars.next() == Some('#')
+        && chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.next() == Some(']')
+    {
+        let after = chars.as_str();
+        if after.is_empty() || after.starts_with([' ', '\t']) {
+            return after.trim_start();
+        }
+    }
+    task
+}
+
+/// `text` without the dates and priority of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
+/// start and `➕` created, each with a `YYYY-MM-DD` date, and `🔺 ⏫ 🔼 🔽 ⏬` for priority. They are
+/// metadata the plugin keeps at the end of the line, not part of the idea, and they change each
+/// time the task is rescheduled. Any other emoji, and a sign with no date after it, stay.
+fn without_task_signs(text: &str) -> Cow<'_, str> {
+    const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
+    const PRIORITY_SIGNS: [char; 5] = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+    // Emoji may carry a variation selector right after them.
+    fn after_sign(rest: &str) -> &str {
+        rest.strip_prefix('\u{fe0f}').unwrap_or(rest)
+    }
+    fn date_len(rest: &str) -> Option<usize> {
+        let date = rest.get(..10)?;
+        let shaped = date.bytes().enumerate().all(|(i, b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        });
+        (shaped && !rest[10..].starts_with(|c: char| c.is_ascii_digit())).then_some(10)
+    }
+    if !text.contains(|c| DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c)) {
+        return Cow::Borrowed(text);
+    }
+    let mut kept = String::with_capacity(text.len());
+    let mut changed = false;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        let after = &rest[c.len_utf8()..];
+        let dropped = if PRIORITY_SIGNS.contains(&c) {
+            Some(after_sign(after))
+        } else if DATE_SIGNS.contains(&c) {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            date_len(spaced).map(|n| &spaced[n..])
+        } else {
+            None
+        };
+        match dropped {
+            Some(next) => {
+                changed = true;
+                rest = next;
+            }
+            None => {
+                kept.push(c);
+                rest = after;
+            }
+        }
+    }
+    if !changed {
+        return Cow::Borrowed(text);
+    }
+    Cow::Owned(kept.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+/// A Logseq block property line, like `id:: 6571a2b3-...` or `collapsed:: true`: a name of
+/// letters, digits, `-` or `_`, then `::` and a space or the end of the line. Logseq keeps these
+/// under the block, and they are not part of the task. `see the Foo::bar docs` is not one.
+fn logseq_property(line: &str) -> bool {
+    let Some((name, after)) = line.split_once("::") else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && (after.is_empty() || after.starts_with([' ', '\t']))
+}
+
+/// A line Logseq adds under a block that is not part of the task: a planning line (`SCHEDULED:
+/// <2026-12-14 Mon>`, `DEADLINE: <...>`) or a drawer line (`:LOGBOOK:`, `:PROPERTIES:`, `:END:`).
+/// The `CLOCK:` lines inside a drawer are never reached, since the drawer line comes first.
+fn logseq_planning(line: &str) -> bool {
+    if line.starts_with("SCHEDULED:") || line.starts_with("DEADLINE:") {
+        return true;
+    }
+    line.strip_prefix(':')
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+}
+
+/// `text` without an Obsidian block ID at its very end: a space, `^`, then
+/// letters, digits and `-`, as in `Write the release notes ^release-notes`.
+/// Obsidian hides the ID when the note is shown, so it is not part of the
+/// idea. A `^` elsewhere, as in `2^10` or `^ see above`, stays.
+fn without_block_id(text: &str) -> &str {
+    let Some((before, id)) = text.rsplit_once(" ^") else {
+        return text;
+    };
+    if !before.is_empty()
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        before.trim_end()
+    } else {
+        text
+    }
 }
 
 pub fn lines_with_ideas(
@@ -226,7 +375,19 @@ pub fn lines_with_ideas(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
 ) -> Vec<Item> {
-    ideas_in_lines(body, source, location, when, repo, true)
+    ideas_in_lines(body, source, location, when, repo, true, true)
+}
+
+/// Like [`lines_with_ideas`] for Bear notes, where a trailing `^ERROR` is
+/// literal text, not an Obsidian block ID, so it stays.
+pub fn bear_lines_with_ideas(
+    body: &str,
+    source: &str,
+    location: &str,
+    when: DateTime<Local>,
+    repo: Option<PathBuf>,
+) -> Vec<Item> {
+    ideas_in_lines(body, source, location, when, repo, true, false)
 }
 
 /// Like [`lines_with_ideas`] for plain text, such as Apple Notes, where
@@ -238,7 +399,7 @@ pub fn plain_lines_with_ideas(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
 ) -> Vec<Item> {
-    ideas_in_lines(body, source, location, when, repo, false)
+    ideas_in_lines(body, source, location, when, repo, false, false)
 }
 
 fn ideas_in_lines(
@@ -248,8 +409,11 @@ fn ideas_in_lines(
     when: DateTime<Local>,
     repo: Option<PathBuf>,
     comments: bool,
+    block_ids: bool,
 ) -> Vec<Item> {
     let mut out = Vec::new();
+    // Some Windows editors put a byte order mark in front of the file.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
     let mut open_fence: Option<(usize, String)> = None;
@@ -327,14 +491,17 @@ fn ideas_in_lines(
             continue;
         }
         let item = after_list_marker(line);
-        let unchecked = item
-            .and_then(|rest| {
-                // A short Logseq task is left to the line rules below, so it
-                // still counts under a heading like `# TODO`, as before.
-                rest.strip_prefix("[ ]")
-                    .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
-            })
-            .map(str::trim);
+        let unchecked = item.and_then(|rest| {
+            // A short Logseq task is left to the line rules below, so it
+            // still counts under a heading like `# TODO`, as before.
+            rest.strip_prefix("[ ]")
+                .map(|task| without_task_signs(task.trim()))
+                .or_else(|| {
+                    logseq_open_task(rest)
+                        .map(|task| without_task_signs(task.trim()))
+                        .filter(|task| task.len() >= 8)
+                })
+        });
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -344,7 +511,7 @@ fn ideas_in_lines(
                 || logseq_marker(rest, &["DONE", "CANCELED", "CANCELLED"]).is_some()
         });
         let list_item = item.is_some() && !checked;
-        let weight = match unchecked {
+        let weight = match unchecked.as_deref() {
             Some(rest) if rest.len() >= 8 => 3.0,
             Some(_) => 0.0,
             None if ideas::starts_like_idea(line) => 2.5,
@@ -358,7 +525,14 @@ fn ideas_in_lines(
         if !heading.is_empty() {
             text.push_str(&format!("(under \"{heading}\") "));
         }
-        text.push_str(unchecked.unwrap_or(line));
+        let start = text.len();
+        // A short Logseq task that fell through to the line rules is cleaned like the others.
+        let short_task = item.is_some_and(|rest| logseq_open_task(rest).is_some());
+        match unchecked.as_deref() {
+            Some(task) => text.push_str(task),
+            None if short_task => text.push_str(&without_task_signs(line)),
+            None => text.push_str(line),
+        }
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
         for next in lines.iter().skip(i + 1).take(continues) {
@@ -368,14 +542,25 @@ fn ideas_in_lines(
                 || (depth > 0 && next.starts_with("[!"))
                 || (comments && (next.contains("%%") || next.contains("<!--")))
                 || heading_text(next).is_some()
+                || thematic_break(next)
                 || after_list_marker(next).is_some()
+                || logseq_property(next)
+                || logseq_planning(next)
                 || code_fence(next).is_some()
                 || ideas::starts_like_idea(next)
             {
                 break;
             }
             text.push(' ');
-            text.push_str(next);
+            if unchecked.is_some() {
+                text.push_str(&without_task_signs(next));
+            } else {
+                text.push_str(next);
+            }
+        }
+        if block_ids {
+            let kept = start + without_block_id(&text[start..]).len();
+            text.truncate(kept);
         }
         out.push(Item {
             source: source.to_string(),
@@ -404,6 +589,28 @@ mod tests {
         assert!(items[0].text.contains("under \"Plans\""));
         assert_eq!(items[0].location, "notes.md:2");
         assert!(items[1].text.contains("menu bar"));
+
+        // Obsidian Tasks dates and priorities are not part of the idea (#206). Other emoji stay.
+        let body = "- [ ] Write the release notes for the beta 📅 2026-12-18 ⏫\n- [ ] Build a tiny menu bar token meter ➕ 2026-12-01 ⏳ 2026-12-20 🔽\n- [ ] 🔺 Ship the 🚀 launch post 🛫 2026-12-15\n- [ ] Plan the 📅 sprint review for next week\n- [ ] ⏫ 📅 2026-12-18\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Build a tiny menu bar token meter",
+                "Ship the 🚀 launch post",
+                "Plan the 📅 sprint review for next week",
+            ]
+        );
+
+        // A byte order mark in front of the file does not hide the first line (#207).
+        let body = "\u{feff}- [ ] Add a weekly digest of finished tasks\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "bom.md", Local::now(), None);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[0].location, "bom.md:1");
+        assert_eq!(items[1].location, "bom.md:2");
 
         let body = "> [!todo] Later\n> - [ ] Add a weekly digest of finished tasks\n> Idea: a tiny menu bar token meter\n";
         let items = lines_with_ideas(body, "markdown", "callout.md", Local::now(), None);
@@ -437,6 +644,54 @@ mod tests {
         assert_eq!(
             texts,
             ["(under \"Ideas\") Add a weekly digest of finished tasks"]
+        );
+
+        // A thematic break right under a task ends the list; it is not glued onto the task (#204).
+        let body = "- [ ] Write the release notes for the beta\n---\n- [ ] Build a tiny menu bar token meter\n***\n- [ ] Record the demo video at night\n* * *\n- [ ] Add a weekly digest of finished tasks\n___\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Build a tiny menu bar token meter",
+                "Record the demo video at night",
+                "Add a weekly digest of finished tasks",
+            ]
+        );
+
+        // An Obsidian block ID at the very end of the line is hidden in the
+        // note, so it is not part of the idea (#205). A `^` elsewhere stays.
+        let body = "- [ ] Write the release notes for the beta ^release-notes\nIdea: a tiny menu bar token meter ^token-meter\n- [ ] Check that 2^10 rows fit on the page\n- [ ] Look at the plan ^ see above\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Idea: a tiny menu bar token meter",
+                "Check that 2^10 rows fit on the page",
+                "Look at the plan ^ see above",
+            ]
+        );
+
+        let body = "## Production backlog\n- [ ] Fix bug ^id\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["(under \"Production backlog\") Fix bug"]);
+
+        // A block ID at the end of a continuation line is dropped too, but
+        // one in the middle of the block is literal text and stays.
+        let body = "- [ ] Build a weekly digest\n  for the dashboard ^digest\n- [ ] Build a weekly digest\n  for the ^dashboard\n  and the team\n- [ ] Check the regex ^ERROR\n  before matching log lines\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Build a weekly digest for the dashboard",
+                "Build a weekly digest for the ^dashboard and the team",
+                "Check the regex ^ERROR before matching log lines",
+            ]
         );
 
         assert_eq!(after_list_marker("12. next"), Some("next"));
@@ -512,9 +767,77 @@ mod tests {
             ]
         );
         assert_eq!(items[0].weight, 3.0);
+        // A priority like `[#A]` after the marker is not part of the idea (#202). It does not
+        // count towards the 8 characters a Logseq task needs, and `[#abc]` is not a priority.
+        let body = "- TODO [#A] Add a weekly digest of finished tasks\n- LATER [#C] Build a tiny menu bar token meter\n- TODO [#B] Fix\n- DOING [#A]\n- NOW [#1] Record the demo video\n- TODO [#A]Write the post about the night runner\n";
+        let items = lines_with_ideas(
+            body,
+            "markdown",
+            "journals/2026_12_13.md",
+            Local::now(),
+            None,
+        );
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Add a weekly digest of finished tasks",
+                "Build a tiny menu bar token meter",
+                "[#1] Record the demo video",
+                "[#A]Write the post about the night runner",
+            ]
+        );
+        // Block properties under a task are not part of it (#201), but a `::` later in a line is text.
+        let body = "- TODO Build a tiny menu bar token meter\n  id:: 6571a2b3-1c2d-4e5f-8a9b-0c1d2e3f4a5b\n- LATER Write a post about the night runner\n  collapsed:: true\n  - first draft is in the drafts folder\n- NOW Port the notes parser to Rust\n  see the Foo::bar docs\n  collapsed::\n";
+        let items = lines_with_ideas(
+            body,
+            "markdown",
+            "journals/2026_12_13.md",
+            Local::now(),
+            None,
+        );
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Build a tiny menu bar token meter",
+                "Write a post about the night runner",
+                "Port the notes parser to Rust see the Foo::bar docs",
+            ]
+        );
+        // Planning and drawer lines under a task are not part of it (#200). A plain continuation
+        // line, or one that only mentions a keyword, still is.
+        let body = "- DOING Port the notes parser to Rust\n  :LOGBOOK:\n  CLOCK: [2026-12-13 Sun 10:02:11]\n  :END:\n- TODO Write the release notes for the beta\n  SCHEDULED: <2026-12-14 Mon>\n- LATER Add a weekly digest of finished tasks\n  DEADLINE: <2026-12-18 Fri>\n- NOW Record the demo video at night\n  with the new theme, scheduled: for Friday\n";
+        let items = lines_with_ideas(
+            body,
+            "markdown",
+            "journals/2026_12_13.md",
+            Local::now(),
+            None,
+        );
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Port the notes parser to Rust",
+                "Write the release notes for the beta",
+                "Add a weekly digest of finished tasks",
+                "Record the demo video at night with the new theme, scheduled: for Friday",
+            ]
+        );
         // Under an idea heading, a short task is listed as the line it was.
         let items = lines_with_ideas(
             "# TODO\n- TODO Fix bug\n",
+            "markdown",
+            "n.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "(under \"TODO\") - TODO Fix bug");
+        // A short task with a date is judged on its cleaned text, so it falls back the same way.
+        let items = lines_with_ideas(
+            "# TODO\n- TODO Fix bug 📅 2026-12-18\n",
             "markdown",
             "n.md",
             Local::now(),
@@ -541,6 +864,9 @@ mod tests {
         assert!(items[0].text.ends_with("tokens left #project/sleepytoken"));
 
         assert_eq!(heading_text("## Ideas"), Some("Ideas"));
+        assert_eq!(heading_text("## Ideas ##"), Some("Ideas"));
+        assert_eq!(heading_text("## Ideas #"), Some("Ideas"));
+        assert_eq!(heading_text("## Learn C#"), Some("Learn C#"));
         assert_eq!(heading_text("#"), Some(""));
         assert_eq!(heading_text("#work"), None);
         assert_eq!(heading_text("####### seven marks"), None);
@@ -579,6 +905,13 @@ mod tests {
         let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+
+        // Front matter after a byte order mark is still front matter (#207).
+        let body = "\u{feff}---\ndate: 2026-12-12\nnext: \"[[2026-12-13]]\"\n---\n- [ ] Add a weekly digest of finished tasks\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[0].location, "notes.md:5");
     }
 
     #[test]
@@ -599,6 +932,37 @@ mod tests {
                 ["Idea: Add export settings", "Idea: Add a print layout"]
             );
         }
+    }
+
+    #[test]
+    fn task_signs_are_dropped_wherever_they_sit() {
+        assert_eq!(without_task_signs("Plain task"), "Plain task");
+        assert_eq!(
+            without_task_signs("⏫ Write notes 📅 2026-12-18"),
+            "Write notes"
+        );
+        assert_eq!(
+            without_task_signs("Write notes 📅2026-12-18"),
+            "Write notes"
+        );
+        assert_eq!(
+            without_task_signs("Write 📅\u{fe0f} 2026-12-18 notes ⏳ 2026-12-20"),
+            "Write notes"
+        );
+        // A date sign with no date after it, or a date with extra digits, stays.
+        assert_eq!(without_task_signs("Write 📅 soon"), "Write 📅 soon");
+        assert_eq!(
+            without_task_signs("Write 📅 2026-12-181"),
+            "Write 📅 2026-12-181"
+        );
+        // The continuation line of a task is cleaned too.
+        let body =
+            "- [ ] Write the release notes for the beta\n  see the changelog 📅 2026-12-18 🔼\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        assert_eq!(
+            items[0].text,
+            "Write the release notes for the beta see the changelog"
+        );
     }
 
     #[test]
