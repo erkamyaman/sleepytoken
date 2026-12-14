@@ -37,7 +37,7 @@ pub fn state_dir() -> PathBuf {
 pub fn which(bin: &str) -> Option<PathBuf> {
     let candidate = Path::new(bin);
     if candidate.components().count() > 1 {
-        return candidate.is_file().then(|| candidate.to_path_buf());
+        return (candidate.is_file() && is_executable(candidate)).then(|| candidate.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| find_in(&dir, bin, cfg!(windows)))
@@ -70,7 +70,7 @@ fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.permissions().mode() & 0o111 != 0)
@@ -78,7 +78,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(_path: &Path) -> bool {
+pub fn is_executable(_path: &Path) -> bool {
     true
 }
 
@@ -313,7 +313,7 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`. A total of zero
+/// Parses one or more number+unit pairs such as `90m`, `6H`, `1h30m` or `2hours`. A total of zero
 /// (`0m`, `0h0m`) is `None`: no night is that short.
 pub fn parse_duration(text: &str) -> Option<Duration> {
     let mut rest = text.trim();
@@ -330,10 +330,10 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
             .unwrap_or(tail.len());
         let (unit, tail) = tail.split_at(end);
         let secs = match unit.to_ascii_lowercase().as_str() {
-            "s" => n,
-            "m" | "min" => n.checked_mul(60)?,
-            "h" => n.checked_mul(3600)?,
-            "d" => n.checked_mul(86_400)?,
+            "s" | "sec" | "secs" | "second" | "seconds" => n,
+            "m" | "min" | "mins" | "minute" | "minutes" => n.checked_mul(60)?,
+            "h" | "hr" | "hrs" | "hour" | "hours" => n.checked_mul(3600)?,
+            "d" | "day" | "days" => n.checked_mul(86_400)?,
             _ => return None,
         };
         total = total.checked_add(secs)?;
@@ -395,6 +395,11 @@ mod tests {
         }
         assert_eq!(find_in(&old, "codex", false), None);
         assert_eq!(find_in(&new, "codex", false), Some(new.join("codex")));
+        assert_eq!(which(&old.join("codex").to_string_lossy()), None);
+        assert_eq!(
+            which(&new.join("codex").to_string_lossy()),
+            Some(new.join("codex"))
+        );
     }
 
     #[test]
@@ -494,6 +499,26 @@ mod tests {
         assert_eq!(parse_duration("0h"), None);
         assert_eq!(parse_duration("0h0m"), None);
         assert_eq!(parse_duration("0h30m"), Some(Duration::from_secs(1800)));
+        // Long unit spellings, as `limits::parse_reset` accepts.
+        assert_eq!(parse_duration("90mins"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("2hr"), Some(Duration::from_secs(7200)));
+        assert_eq!(parse_duration("8hrs"), Some(Duration::from_secs(28_800)));
+        assert_eq!(parse_duration("2hours"), Some(Duration::from_secs(7200)));
+        assert_eq!(
+            parse_duration("1hour30mins"),
+            Some(Duration::from_secs(5400))
+        );
+        assert_eq!(
+            parse_duration("1 Hour 30 Minutes"),
+            Some(Duration::from_secs(5400))
+        );
+        assert_eq!(parse_duration("2days"), Some(Duration::from_secs(172_800)));
+        assert_eq!(parse_duration("1day"), Some(Duration::from_secs(86_400)));
+        assert_eq!(parse_duration("30SECS"), Some(Duration::from_secs(30)));
+        assert_eq!(parse_duration("1second"), Some(Duration::from_secs(1)));
+        assert_eq!(parse_duration("0mins"), None);
+        assert_eq!(parse_duration("2hourz"), None);
+        assert_eq!(parse_duration("90 mi"), None);
     }
 
     #[test]
