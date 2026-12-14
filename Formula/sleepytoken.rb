@@ -5,8 +5,8 @@ class Sleepytoken < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/erkamyaman/sleepytoken/releases/download/v1.0.4/sleepytoken-v1.0.4-aarch64-apple-darwin.tar.gz"
-      sha256 "fdb34ac8a5d9fe4f2c41308d0eaa4337701e35d27997ca5f3009dcb264291d85"
+      url "https://github.com/erkamyaman/sleepytoken/archive/refs/tags/v1.1.0.tar.gz"
+      sha256 "f75b7e2cb2f2f948051a370503535ee97c435b4e5999e90df1d274f6e2a7b95a"
     end
 
     on_intel do
