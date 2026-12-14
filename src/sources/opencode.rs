@@ -274,6 +274,8 @@ fn rows(conn: &Connection, sql: &str, since: i64) -> rusqlite::Result<Vec<Turn>>
             at,
         });
     }
+    // Oldest first again, so turns that share a time stay in the order they were written.
+    out.reverse();
     Ok(out)
 }
 

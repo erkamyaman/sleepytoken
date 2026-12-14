@@ -529,6 +529,40 @@ fn keeps_a_fork_prompt_that_shares_a_time_with_a_parent_message() {
 }
 
 #[test]
+fn ends_with_the_later_of_two_replies_at_one_time() {
+    let d = db(V2_SCHEMA);
+    let t = now_ms() - 3_600_000;
+    d.v2_session(V2Session {
+        id: "ses_a",
+        dir: "/home/me/app",
+        created: t,
+        parent: None,
+        fork_of: None,
+        archived: None,
+    });
+    d.v2_message("m1", "ses_a", "user", 1, t + 1, &user("rename the photos"));
+    for (id, seq, text) in [
+        ("m2", 2, "the first reply in this turn"),
+        ("m3", 3, "the second reply in this turn"),
+    ] {
+        d.v2_message(
+            id,
+            "ses_a",
+            "assistant",
+            seq,
+            t + 2,
+            &assistant(json!([{ "type": "text", "text": text }])),
+        );
+    }
+
+    let found = read(&d.path, 21).unwrap();
+    assert_eq!(
+        found[0].1.last_assistant.as_deref(),
+        Some("the second reply in this turn")
+    );
+}
+
+#[test]
 fn reads_opencode_1_sessions() {
     let d = db(V1_SCHEMA);
     let t = now_ms() - 3_600_000;
