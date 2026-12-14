@@ -286,7 +286,8 @@ fn absorb_line(line: &str, session: &mut Session) {
         || line.contains("\"USER_INPUT\"")
         || line.contains("\"PLANNER_RESPONSE\"")
         || line.contains("\"session_meta\"")
-        || (session.cwd.is_none() && line.contains("\"cwd\""));
+        || (session.cwd.is_none()
+            && (line.contains("\"cwd\"") || line.contains("\"working_dir\"")));
     if !interesting || line.contains("\"isSidechain\":true") {
         return;
     }
@@ -305,7 +306,8 @@ fn absorb_line(line: &str, session: &mut Session) {
             return;
         }
         if session.cwd.is_none()
-            && let Some(cwd) = find_str(&value, "cwd", 0)
+            && let Some(cwd) =
+                find_str(&value, "cwd", 0).or_else(|| find_str(&value, "working_dir", 0))
         {
             session.cwd = Some(PathBuf::from(cwd));
         }
@@ -522,6 +524,20 @@ mod tests {
         let p = dir.join(name);
         std::fs::write(&p, body).unwrap();
         p
+    }
+
+    #[test]
+    fn reads_goose_jsonl_working_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"id":"s1","working_dir":"/home/me/app","name":"New session","created_at":"2026-12-14T08:00:00Z"}"#,
+            r#"{"role":"user","created":1,"content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+            r#"{"role":"assistant","created":2,"content":[{"type":"text","text":"Added the toggle in settings.tsx."}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "g.jsonl", &body)).unwrap();
+        assert_eq!(s.users, ["add a dark mode toggle to the settings page"]);
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
     }
 
     #[test]
