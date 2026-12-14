@@ -282,7 +282,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
 fn command_path(bin: &str) -> Option<PathBuf> {
     if bin.starts_with("~/") {
         let path = util::expand(bin);
-        return path.is_file().then_some(path);
+        return (path.is_file() && util::is_executable(&path)).then_some(path);
     }
     util::which(bin)
 }
