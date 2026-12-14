@@ -213,6 +213,27 @@ fn pinning_the_same_text_twice_queues_it_once() {
     );
 }
 
+/// A queue written before trailing separators were trimmed has `- continue <folder>/`; pinning the
+/// same folder again must not add a second line.
+#[test]
+fn pin_continue_matches_a_queue_line_saved_with_a_trailing_separator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("state");
+    let task = tmp.path().canonicalize().unwrap().join("menu-bar-app");
+    std::fs::create_dir_all(&task).unwrap();
+    std::fs::write(task.join("TASK.md"), "# Menu bar app\n\nKind: build\n").unwrap();
+    let folder = task.to_str().unwrap();
+    let sep = std::path::MAIN_SEPARATOR;
+    std::fs::create_dir_all(&home).unwrap();
+    let old = format!("- continue {folder}{sep}\n");
+    std::fs::write(home.join("queue.md"), &old).unwrap();
+
+    let again = run(&home, &["pin", &format!("continue {folder}")]);
+    assert_eq!(again.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&again.stdout).contains("already pinned"));
+    assert_eq!(std::fs::read_to_string(home.join("queue.md")).unwrap(), old);
+}
+
 /// A task folder written with a trailing separator, as tab completion gives it, is the same
 /// pin as without it.
 #[test]
