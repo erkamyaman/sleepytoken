@@ -84,7 +84,7 @@ pub fn parse_reset(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> 
     // offset, `+03:00`.
     let utc = re(
         &UTC,
-        r"(?i)(?:try again at|retry at|resets? at|available at)\s+(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(UTC|Z|[+-]\d{2}:?\d{2})\b",
+        r"(?i)(?:try again at|retry at|retry after|try again after|resets? at|available at)\s+(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)\s*(UTC|Z|[+-]\d{2}:?\d{2})\b",
     )?;
     if let Some(c) = utc.captures_iter(text).last() {
         let date = chrono::NaiveDate::parse_from_str(&c[1], "%Y-%m-%d").ok()?;
@@ -486,6 +486,14 @@ mod tests {
             .unwrap()
             .with_timezone(&Local);
         assert_eq!(parse_reset(text, at(1, 0)), Some(want));
+        assert_eq!(
+            parse_reset("Please retry after 2026-12-14T09:00:05Z.", at(1, 0)),
+            Some(want)
+        );
+        assert_eq!(
+            parse_reset("try again after 2026-12-14 09:00:05 UTC", at(1, 0)),
+            Some(want)
+        );
         // A JavaScript date, and a deadline with its offset.
         assert_eq!(
             parse_reset(
