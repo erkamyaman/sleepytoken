@@ -147,79 +147,26 @@ pub fn base_score(item: &Item) -> f64 {
     item.weight * recency(item.when)
 }
 
-/// Remembered completion text without its trailing block ID. History saved
-/// before block IDs were dropped may carry the ID itself, or, for a long
-/// digit-bearing ID that redaction mistook for a secret, `^[redacted]` in
-/// its place. Both forms normalize to the text the note now shows.
-fn without_remembered_block_id(text: &str) -> &str {
-    if let Some(before) = text.strip_suffix(" ^[redacted]") {
-        let before = before.trim_end();
-        if !before.is_empty() {
-            return before;
-        }
-    }
-    crate::sources::without_block_id(text)
-}
-
 pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
-    // A task finished before block IDs were dropped may be remembered with
-    // its ID, as in `Fix cache bug ^alpha-bravo-charlie-delta`, while the
-    // note now reads without it. Match a Markdown candidate against the
-    // remembered text both as saved and with a trailing block ID dropped,
-    // so it stays finished. Other sources keep a trailing `^...` as literal
-    // text, so only the text as saved may hide their candidates: dropping
-    // the ID could leave a short prefix that matches an unrelated task.
     let done_sets: Vec<(String, HashSet<String>)> = done
         .iter()
-        .map(|d| d.trim())
-        .map(|d| (d.to_lowercase(), words(d)))
+        .map(|d| (d.trim().to_lowercase(), words(d)))
         .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
         .collect();
-    let normalized_done_sets: Vec<(String, HashSet<String>)> = done
-        .iter()
-        .map(|d| without_remembered_block_id(d.trim()))
-        .map(|d| (d.to_lowercase(), words(d)))
-        .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
-        .collect();
-    // Exact text is kept apart from the word sets: a short finished idea
-    // such as `Do it` (from `- [ ] Do it ^long-block-id`) has no words
-    // longer than two letters and is under the substring length limit, so
-    // only an exact match against the saved or normalized history text can
-    // keep it finished.
-    let done_raw: Vec<String> = done
-        .iter()
-        .map(|d| d.trim().to_lowercase())
-        .filter(|raw| !raw.is_empty())
-        .collect();
-    let normalized_done_raw: Vec<String> = done
-        .iter()
-        .map(|d| without_remembered_block_id(d.trim()).to_lowercase())
-        .filter(|raw| !raw.is_empty())
-        .collect();
-    let already_done = |text: &str, set: &HashSet<String>, markdown: bool| -> bool {
-        let lower = text.trim().to_lowercase();
-        if done_raw.contains(&lower) || (markdown && normalized_done_raw.contains(&lower)) {
-            return true;
-        }
-        let matches = |sets: &[(String, HashSet<String>)]| {
-            sets.iter().any(|(raw, dset)| {
-                similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
-            })
-        };
-        matches(&done_sets) || (markdown && matches(&normalized_done_sets))
+    let already_done = |text: &str, set: &HashSet<String>| -> bool {
+        let lower = text.to_lowercase();
+        done_sets.iter().any(|(raw, dset)| {
+            similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
+        })
     };
     let mut groups: Vec<(HashSet<String>, Candidate)> = Vec::new();
     for item in items {
         let text = redact(&item.text);
-        // An item whose block ID was dropped is measured as written, so
-        // dropping the ID cannot make it too short to rank. Text that was
-        // already too short before stripping is still dropped.
-        let written_len = item.pre_strip_len.unwrap_or_else(|| text.trim().len());
-        if text.trim().len() < 12 && written_len < 12 {
+        if text.trim().len() < 12 {
             continue;
         }
         let set = words(&text);
-        if already_done(&text, &set, item.source == "markdown") {
+        if already_done(&text, &set) {
             continue;
         }
         let base = base_score(&item);
@@ -280,7 +227,6 @@ mod tests {
             repo: None,
             weight,
             ended_with: None,
-            pre_strip_len: None,
         }
     }
 
@@ -416,131 +362,5 @@ mod tests {
         let ranked = rank(items, 10, &done);
         assert_eq!(ranked.len(), 1);
         assert!(ranked[0].text.contains("usage limits"));
-    }
-
-    #[test]
-    fn drops_finished_ideas_remembered_with_a_block_id() {
-        // Finished before block IDs were dropped, so history still carries
-        // the ID the note no longer shows.
-        let items = vec![
-            item("Fix cache bug", "markdown", 3.0, 1),
-            item(
-                "research usage limits of every coding agent",
-                "codex session",
-                2.0,
-                2,
-            ),
-        ];
-        let done = vec!["Fix cache bug ^alpha-bravo-charlie-delta".to_string()];
-        let ranked = rank(items, 10, &done);
-        assert_eq!(ranked.len(), 1);
-        assert!(ranked[0].text.contains("usage limits"));
-    }
-
-    #[test]
-    fn normalized_history_matching_is_markdown_only() {
-        // Dropping the remembered ID leaves `Match pattern`, which must not
-        // hide a Bear or plain-text task whose own `^...` is literal text.
-        // The same stripped prefix still hides the Markdown candidate.
-        let done = vec!["Match pattern ^alpha-bravo-charlie-delta".to_string()];
-        for source in ["Bear", "Apple Notes"] {
-            let items = vec![item(
-                "Match pattern ^echo-foxtrot-golf-hotel",
-                source,
-                3.0,
-                1,
-            )];
-            let ranked = rank(items, 10, &done);
-            assert_eq!(ranked.len(), 1, "{source}");
-            assert_eq!(ranked[0].text, "Match pattern ^echo-foxtrot-golf-hotel");
-        }
-        let items = vec![item("Match pattern", "markdown", 3.0, 1)];
-        assert!(rank(items, 10, &done).is_empty());
-    }
-
-    #[test]
-    fn completed_short_idea_with_a_block_id_stays_finished() {
-        // `Do it` has no words longer than two letters, so word-set
-        // similarity cannot match it, and the saved text is not a substring
-        // of it. The exact match against the normalized history text must
-        // still keep the completed idea out of the ranking.
-        let items = crate::sources::lines_with_ideas(
-            "- [ ] Do it ^long-block-id\n",
-            "markdown",
-            "notes.md",
-            Local::now(),
-            None,
-        );
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].text, "Do it");
-        let done = vec!["Do it ^long-block-id".to_string()];
-        assert!(rank(items, 10, &done).is_empty());
-    }
-
-    #[test]
-    fn completed_short_idea_remembered_with_a_redacted_block_id_stays_finished() {
-        // Before block IDs were dropped, a long digit-bearing ID was
-        // redacted as secret-like, so history remembers `Do it
-        // ^[redacted]` while extraction now yields just `Do it`. The
-        // normalized history text must drop that suffix too, or the
-        // completed short idea reappears.
-        let items = crate::sources::lines_with_ideas(
-            "- [ ] Do it ^0123456789abcdef0123456789abcdef01234567\n",
-            "markdown",
-            "notes.md",
-            Local::now(),
-            None,
-        );
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].text, "Do it");
-        let done = vec!["Do it ^[redacted]".to_string()];
-        assert!(rank(items, 10, &done).is_empty());
-
-        // The redacted suffix is only normalized for Markdown candidates:
-        // a Bear task whose own trailing `^...` is literal text still ranks.
-        let done = vec!["Match pattern ^[redacted]".to_string()];
-        let items = vec![item(
-            "Match pattern ^echo-foxtrot-golf-hotel",
-            "Bear",
-            3.0,
-            1,
-        )];
-        let ranked = rank(items, 10, &done);
-        assert_eq!(ranked.len(), 1);
-        assert_eq!(ranked[0].text, "Match pattern ^echo-foxtrot-golf-hotel");
-        let items = vec![item("Match pattern", "markdown", 3.0, 1)];
-        assert!(rank(items, 10, &done).is_empty());
-    }
-
-    #[test]
-    fn short_task_with_a_long_block_id_still_ranks() {
-        // No heading to pad the text: as written, `Fix bug
-        // ^long-block-id` passed the length check in `rank`, so dropping
-        // the ID must not drop the task. The ID stays out of the text.
-        let items = crate::sources::lines_with_ideas(
-            "- [ ] Fix bug ^long-block-id\n",
-            "markdown",
-            "notes.md",
-            Local::now(),
-            None,
-        );
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].text, "Fix bug");
-        assert_eq!(items[0].weight, 3.0);
-        let ranked = rank(items, 10, &[]);
-        assert_eq!(ranked.len(), 1);
-        assert_eq!(ranked[0].text, "Fix bug");
-
-        // Already too short as written (`Fix bug ^id` is 11 bytes), so it
-        // is still dropped, as it was before block IDs were stripped.
-        let items = crate::sources::lines_with_ideas(
-            "- [ ] Fix bug ^id\n",
-            "markdown",
-            "notes.md",
-            Local::now(),
-            None,
-        );
-        assert_eq!(items.len(), 1);
-        assert!(rank(items, 10, &[]).is_empty());
     }
 }

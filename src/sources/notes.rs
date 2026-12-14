@@ -378,7 +378,6 @@ fn parse_apple_reminders(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, 
             repo: None,
             weight: 1.5,
             ended_with: None,
-            pre_strip_len: None,
         });
     }
     Some((items, rows.len()))

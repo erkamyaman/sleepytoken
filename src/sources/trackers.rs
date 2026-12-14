@@ -74,7 +74,6 @@ pub fn github(repos: &[PathBuf]) -> Option<Vec<Item>> {
                 repo: local,
                 weight,
                 ended_with: None,
-                pre_strip_len: None,
             });
         }
     }
@@ -192,7 +191,6 @@ pub fn notion() -> Option<Vec<Item>> {
             repo: None,
             weight: 1.0,
             ended_with: None,
-            pre_strip_len: None,
         });
     }
     Some(items)
@@ -230,7 +228,6 @@ pub fn linear() -> Option<Vec<Item>> {
                     repo: None,
                     weight: 2.0,
                     ended_with: None,
-                    pre_strip_len: None,
                 }
             })
             .collect(),
@@ -272,7 +269,6 @@ pub fn jira() -> Option<Vec<Item>> {
                     repo: None,
                     weight: 2.0,
                     ended_with: None,
-                    pre_strip_len: None,
                 }
             })
             .collect(),
