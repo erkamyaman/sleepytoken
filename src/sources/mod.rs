@@ -158,8 +158,19 @@ fn code_fence(line: &str) -> Option<(&str, &str)> {
 fn heading_text(line: &str) -> Option<&str> {
     let marks = line.bytes().take_while(|&b| b == b'#').count();
     let rest = &line[marks..];
-    ((1..=6).contains(&marks) && (rest.is_empty() || rest.starts_with([' ', '\t'])))
-        .then(|| rest.trim())
+    if !(1..=6).contains(&marks) || !(rest.is_empty() || rest.starts_with([' ', '\t'])) {
+        return None;
+    }
+    // Markdown allows an optional closing run of `#` marks, preceded by a space or tab:
+    // `## Ideas ##` is the heading `Ideas`, but the `#` in `## Learn C#` is part of a word.
+    let text = rest.trim_end();
+    let closing = text.bytes().rev().take_while(|&b| b == b'#').count();
+    let before = &text[..text.len() - closing];
+    if closing > 0 && before.ends_with([' ', '\t']) {
+        Some(before.trim())
+    } else {
+        Some(text.trim())
+    }
 }
 
 /// What follows a Markdown list marker (`-`, `*`, `+`, `1.` or `1)`) and its space, or None when
@@ -260,6 +271,8 @@ fn ideas_in_lines(
     comments: bool,
 ) -> Vec<Item> {
     let mut out = Vec::new();
+    // Some Windows editors put a byte order mark in front of the file.
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
     let mut open_fence: Option<(usize, String)> = None;
@@ -416,6 +429,14 @@ mod tests {
         assert_eq!(items[0].location, "notes.md:2");
         assert!(items[1].text.contains("menu bar"));
 
+        // A byte order mark in front of the file does not hide the first line (#207).
+        let body = "\u{feff}- [ ] Add a weekly digest of finished tasks\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "bom.md", Local::now(), None);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[0].location, "bom.md:1");
+        assert_eq!(items[1].location, "bom.md:2");
+
         let body = "> [!todo] Later\n> - [ ] Add a weekly digest of finished tasks\n> Idea: a tiny menu bar token meter\n";
         let items = lines_with_ideas(body, "markdown", "callout.md", Local::now(), None);
         assert_eq!(items.len(), 2);
@@ -566,6 +587,9 @@ mod tests {
         assert!(items[0].text.ends_with("tokens left #project/sleepytoken"));
 
         assert_eq!(heading_text("## Ideas"), Some("Ideas"));
+        assert_eq!(heading_text("## Ideas ##"), Some("Ideas"));
+        assert_eq!(heading_text("## Ideas #"), Some("Ideas"));
+        assert_eq!(heading_text("## Learn C#"), Some("Learn C#"));
         assert_eq!(heading_text("#"), Some(""));
         assert_eq!(heading_text("#work"), None);
         assert_eq!(heading_text("####### seven marks"), None);
@@ -604,6 +628,13 @@ mod tests {
         let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+
+        // Front matter after a byte order mark is still front matter (#207).
+        let body = "\u{feff}---\ndate: 2026-12-12\nnext: \"[[2026-12-13]]\"\n---\n- [ ] Add a weekly digest of finished tasks\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Add a weekly digest of finished tasks");
+        assert_eq!(items[0].location, "notes.md:5");
     }
 
     #[test]
