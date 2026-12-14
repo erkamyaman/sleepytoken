@@ -401,7 +401,7 @@ fn ideas_in_lines(
         // `before matching log lines`.
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
-        fn continuation<'a>(raw: &'a str, depth: usize, comments: bool) -> Option<&'a str> {
+        fn continuation(raw: &str, depth: usize, comments: bool) -> Option<&str> {
             let (next_depth, next) = blockquote(raw.trim());
             (next_depth == depth
                 && !next.is_empty()
