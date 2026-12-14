@@ -219,6 +219,24 @@ fn logseq_open_task(rest: &str) -> Option<&str> {
     logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"])
 }
 
+/// `text` without an Obsidian block ID at its very end: a space, `^`, then
+/// letters, digits and `-`, as in `Write the release notes ^release-notes`.
+/// Obsidian hides the ID when the note is shown, so it is not part of the
+/// idea. A `^` elsewhere, as in `2^10` or `^ see above`, stays.
+fn without_block_id(text: &str) -> &str {
+    let Some((before, id)) = text.rsplit_once(" ^") else {
+        return text;
+    };
+    if !before.is_empty()
+        && !id.is_empty()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        before.trim_end()
+    } else {
+        text
+    }
+}
+
 pub fn lines_with_ideas(
     body: &str,
     source: &str,
@@ -334,7 +352,14 @@ fn ideas_in_lines(
                 rest.strip_prefix("[ ]")
                     .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
             })
-            .map(str::trim);
+            .map(str::trim)
+            .map(|rest| {
+                if comments {
+                    without_block_id(rest)
+                } else {
+                    rest
+                }
+            });
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -358,7 +383,13 @@ fn ideas_in_lines(
         if !heading.is_empty() {
             text.push_str(&format!("(under \"{heading}\") "));
         }
-        text.push_str(unchecked.unwrap_or(line));
+        text.push_str(unchecked.unwrap_or_else(|| {
+            if comments {
+                without_block_id(line)
+            } else {
+                line
+            }
+        }));
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
         for next in lines.iter().skip(i + 1).take(continues) {
@@ -437,6 +468,21 @@ mod tests {
         assert_eq!(
             texts,
             ["(under \"Ideas\") Add a weekly digest of finished tasks"]
+        );
+
+        // An Obsidian block ID at the very end of the line is hidden in the
+        // note, so it is not part of the idea (#205). A `^` elsewhere stays.
+        let body = "- [ ] Write the release notes for the beta ^release-notes\nIdea: a tiny menu bar token meter ^token-meter\n- [ ] Check that 2^10 rows fit on the page\n- [ ] Look at the plan ^ see above\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Idea: a tiny menu bar token meter",
+                "Check that 2^10 rows fit on the page",
+                "Look at the plan ^ see above",
+            ]
         );
 
         assert_eq!(after_list_marker("12. next"), Some("next"));
