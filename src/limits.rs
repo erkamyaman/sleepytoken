@@ -12,7 +12,6 @@ pub const COMMON_PATTERNS: &[&str] = &[
     r"(?i)resource_exhausted",
     r"(?i)too many requests",
     r"(?i)out of (?:credits|tokens|usage)",
-    r"(?i)(?:weekly|daily|monthly) limit",
     r"(?i)\b(?:(?:error|status|code|http)(?:\s+code)?\W{0,3}|http/[\d.]+\s+)429\b",
 ];
 
@@ -284,6 +283,25 @@ mod tests {
             "x".repeat(5000)
         );
         assert!(!m.hit(&long, ExitStatus::Ok, long.len() as u64));
+    }
+
+    #[test]
+    fn bare_daily_weekly_monthly_limit_in_a_reply_is_not_a_limit() {
+        let m = Matcher::new(&[]);
+        for reply in [
+            "Added a daily limit to password reset emails. Tests pass.",
+            "Raised the monthly limit for free accounts. Tests pass.",
+            "The weekly limit is now configurable.",
+        ] {
+            assert!(!m.hit(reply, ExitStatus::Ok, reply.len() as u64), "{reply}");
+        }
+        for text in [
+            "Weekly limit reached ∙ resets Monday 9am",
+            "You've hit your monthly spend limit",
+            "You've hit your weekly limit · try again in 3 days",
+        ] {
+            assert!(m.hit(text, ExitStatus::Failed, 80), "{text}");
+        }
     }
 
     #[test]
