@@ -20,7 +20,7 @@ fn status_word(t: &Task) -> &'static str {
 }
 
 /// `1 run`, `3 runs`: the count with its noun, plural unless the count is one.
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -38,15 +38,45 @@ fn strip_marks(line: &str) -> String {
         .to_string()
 }
 
+/// Where the bracket that ends `text` opens, matching nested brackets: `(` in `a? (b (c))`.
+fn closing_bracket_start(text: &str) -> Option<usize> {
+    if !text.ends_with(')') {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices().rev() {
+        match c {
+            ')' => depth += 1,
+            '(' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn question_text(line: &str) -> Option<String> {
-    let t = strip_marks(line);
+    let mut t = strip_marks(line);
+    // `1. Which stack? (decides the rest)`: a note in brackets after the question mark. The
+    // note is the whole bracket that closes the line, nested brackets included.
+    if !t.ends_with('?')
+        && let Some(open) = closing_bracket_start(&t)
+        && t[..open].trim_end().ends_with('?')
+    {
+        t = strip_marks(t[..open].trim_end());
+    }
     if !t.ends_with('?') {
         return None;
     }
     let rest = t.strip_prefix(['Q', 'q']).unwrap_or(&t);
     let digits = rest.trim_start_matches(|c: char| c.is_ascii_digit());
     let t = if digits.len() < rest.len() {
-        digits.trim_start_matches(['.', ')', ':', ' '])
+        // `1.`, `1)`, `Q1:`, `1/`, and dashes: `### Q1 — Who is it for?`, `5 - Who pays?`.
+        digits.trim_start_matches(['.', ')', ':', '/', '-', '\u{2013}', '\u{2014}', ' '])
     } else {
         t.as_str()
     };
@@ -54,17 +84,43 @@ fn question_text(line: &str) -> Option<String> {
 }
 
 fn guess_note(line: &str) -> Option<String> {
+    // Agents write the mark in many ways: `**Source:** guess`, `*Source:* guess`,
+    // `Source: _guess_ — ask …`. Emphasis is skipped on both sides of the colon.
+    let emphasis = ['*', '_'];
     let t = strip_marks(line);
-    let lower = t.to_lowercase();
-    let value = lower.strip_prefix("source:")?.trim_start();
-    let word = ["guess", "none"]
-        .into_iter()
-        .find(|w| value.starts_with(w))?;
-    let start = t.len() - value.len() + word.len();
-    let note = t[start..]
-        .trim_start_matches(|c: char| c.is_alphabetic())
-        .trim_start_matches([',', ':', ';', '.', '-', '(', ' '])
-        .trim_end_matches([')', ' ']);
+    let t = t.trim_start_matches(emphasis);
+    let head = t.get(..6)?;
+    if !head.eq_ignore_ascii_case("source") {
+        return None;
+    }
+    let value = t[6..]
+        .trim_start_matches(emphasis)
+        .strip_prefix(':')?
+        .trim_start_matches(|c: char| emphasis.contains(&c) || c.is_whitespace());
+    // The whole first word decides: `guess`, `guessed` or `none`, but not a file such as
+    // `guesses.md` or `nonexistent.md`.
+    let word_len = value
+        .find(|c: char| !c.is_alphanumeric())
+        .unwrap_or(value.len());
+    let word = value[..word_len].to_lowercase();
+    if !matches!(word.as_str(), "guess" | "guessed" | "guesswork" | "none") {
+        return None;
+    }
+    let after = &value[word_len..];
+    if after.starts_with(['.', '/']) && after[1..].starts_with(|c: char| c.is_alphanumeric()) {
+        return None;
+    }
+    // `_guess_notes.md_` is a file name in emphasis: the `_` after the word joins it to more
+    // of the name instead of closing the mark.
+    let unmarked = after.trim_start_matches(emphasis);
+    if unmarked.len() < after.len() && unmarked.starts_with(|c: char| c.is_alphanumeric()) {
+        return None;
+    }
+    let note = unmarked
+        .trim_start_matches(|c: char| {
+            [',', ':', ';', '.', '-', '\u{2013}', '\u{2014}', '('].contains(&c) || c.is_whitespace()
+        })
+        .trim_end_matches(|c: char| [')', '*', '_'].contains(&c) || c.is_whitespace());
     Some(note.to_string())
 }
 
@@ -72,19 +128,27 @@ fn guess_note(line: &str) -> Option<String> {
 pub(crate) fn guesses(grill: &str) -> Vec<(Option<String>, String)> {
     let mut found = Vec::new();
     let mut question = None;
-    let mut fence = false;
+    // The open fence's marker: a ``` block ends at ```, a ~~~ block at ~~~.
+    let mut fence: Option<&str> = None;
     for line in grill.lines() {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
+        let trimmed = line.trim_start();
+        if let Some(marker) = ["```", "~~~"].into_iter().find(|m| trimmed.starts_with(m)) {
+            match fence {
+                None => fence = Some(marker),
+                Some(open) if open == marker => fence = None,
+                Some(_) => {}
+            }
             continue;
         }
-        if fence {
+        if fence.is_some() {
             continue;
         }
-        if let Some(q) = question_text(line) {
-            question = Some(q);
-        } else if let Some(note) = guess_note(line) {
+        // A `Source:` line can end in a question of its own (`Source: guess, which stack?`):
+        // it is still the source of the answer above, not the next question.
+        if let Some(note) = guess_note(line) {
             found.push((question.clone(), note));
+        } else if let Some(q) = question_text(line) {
+            question = Some(q);
         }
     }
     found
@@ -182,9 +246,9 @@ pub fn write(
         }
         if !t.agents.is_empty() {
             s.push_str(&format!(
-                "- Worked on by: {} ({} runs)\n",
+                "- Worked on by: {} ({})\n",
                 t.agents.join(", "),
-                t.runs
+                count(t.runs as usize, "run", "runs")
             ));
         }
         let summary =
@@ -199,8 +263,8 @@ pub fn write(
         match (&t.branch, &t.repo) {
             (Some(b), Some(repo)) => s.push_str(&format!(
                 "Keep: `git -C {repo} log {b}` and merge it yourself · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`\n",
-                repo = util::tilde(repo),
-                dir = util::tilde(&t.dir),
+                repo = util::shell_path(repo),
+                dir = util::shell_path(&t.dir),
             )),
             _ => s.push_str(&format!(
                 "Keep: it is already in the folder · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: delete `{dir}`\n",
@@ -357,6 +421,92 @@ mod tests {
     }
 
     #[test]
+    fn guess_marks_read_the_way_agents_write_them() {
+        let note = |mark: &str| {
+            guesses(&format!("1. Which stack?\nRust.\n{mark}\n"))
+                .into_iter()
+                .map(|(_, n)| n)
+                .collect::<Vec<_>>()
+        };
+        // Dashes, single-star and underscore emphasis are marks, not part of the note.
+        assert_eq!(
+            note("Source: guess \u{2014} ask which stack"),
+            ["ask which stack"]
+        );
+        assert_eq!(
+            note("- **Source**: guess \u{2013} ask which stack"),
+            ["ask which stack"]
+        );
+        assert_eq!(
+            note("*Source:* guess, ask which stack"),
+            ["ask which stack"]
+        );
+        assert_eq!(
+            note("Source: _guess_ (ask which stack)"),
+            ["ask which stack"]
+        );
+        assert_eq!(
+            note("_Source_: *guess*: ask which stack"),
+            ["ask which stack"]
+        );
+        assert_eq!(
+            note("Source: Guessed. Ask which stack"),
+            ["Ask which stack"]
+        );
+        // A file whose name starts like the mark is a source, not a guess.
+        assert!(note("Source: nonexistent.md").is_empty());
+        assert!(note("Source: guesses.md in the repo").is_empty());
+        assert!(note("Source: guess/notes.md").is_empty());
+        assert!(note("Source: _guess_notes.md_").is_empty());
+        // A tab after the colon is whitespace like a space.
+        assert_eq!(note("Source:\tguess, ask which stack"), ["ask which stack"]);
+        assert_eq!(note("Source: guess,\task which stack"), ["ask which stack"]);
+    }
+
+    #[test]
+    fn guesses_skip_tilde_fences_too() {
+        // A ~~~ block is a code block too, and a ``` inside it does not end it.
+        let grill = "1. Which stack?\nRust.\nSource: notes.md\n\n~~~text\nSource: guess, an example\n```\nSource: guess, still the example\n~~~\n\n2. Which name?\nKip.\nSource: guess, ask\n";
+        assert_eq!(
+            guesses(grill),
+            vec![(Some("Which name?".to_string()), "ask".to_string())]
+        );
+    }
+
+    #[test]
+    fn question_numbers_with_dashes_and_notes_after_the_mark() {
+        for (line, want) in [
+            ("### Q1 \u{2014} Who is it for?", "Who is it for?"),
+            ("**Q2 \u{2013} Which language?**", "Which language?"),
+            ("#### 5 - Who pays?", "Who pays?"),
+            ("4/ Who pays?", "Who pays?"),
+            ("1. Which stack? (scope)", "Which stack?"),
+            ("**1. Which stack?** (decides the rest)", "Which stack?"),
+        ] {
+            assert_eq!(question_text(line).as_deref(), Some(want), "{line}");
+        }
+        // The guess belongs to the question it follows, not the one before it.
+        let grill = "1. Who is it for?\nYou.\nSource: notes.md\n\n**2. Which stack?** (decides the rest)\nRust.\nSource: guess, ask\n";
+        assert_eq!(guesses(grill)[0].0.as_deref(), Some("Which stack?"));
+        // An answer is still not a question.
+        assert_eq!(
+            question_text("Rust, like your other tools (see notes)."),
+            None
+        );
+        // The note is the whole closing bracket; a `?` inside it does not start it.
+        assert_eq!(
+            question_text("1. Which stack? (Rust or Go? (choose one))").as_deref(),
+            Some("Which stack?")
+        );
+        assert_eq!(question_text("Probably Rust (or Go? (unsure))"), None);
+        // A source line that ends in a question is still the guess of the question above.
+        let grill = "1. Which stack?\nRust.\nSource: guess, which stack? (ask the user)\n";
+        let found = guesses(grill);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0.as_deref(), Some("Which stack?"));
+    }
+
+    #[test]
     fn report_lists_guessed_answers_first() {
         let dir = tempfile::tempdir().unwrap();
         let task_dir = dir.path().join("grok-adapter");
@@ -377,7 +527,7 @@ mod tests {
             dir: task_dir,
             branch: None,
             status: Status::Done,
-            agents: vec![],
+            agents: vec!["codex".into()],
             last_agent: None,
             runs: 1,
             failures: 0,
@@ -398,6 +548,10 @@ mod tests {
             "{report}"
         );
         assert!(report.contains("backed this answer"), "{report}");
+        assert!(
+            report.contains("- Worked on by: codex (1 run)\n"),
+            "{report}"
+        );
     }
 
     #[test]
