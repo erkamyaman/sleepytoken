@@ -212,3 +212,42 @@ fn pinning_the_same_text_twice_queues_it_once() {
         "- Write the release notes for the beta\n- Build a tiny menu bar token meter\n"
     );
 }
+
+/// A task folder written with a trailing separator, as tab completion gives it, is the same
+/// pin as without it.
+#[test]
+fn pin_continue_ignores_a_trailing_separator() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("state");
+    let task = tmp.path().canonicalize().unwrap().join("menu-bar-app");
+    std::fs::create_dir_all(&task).unwrap();
+    std::fs::write(
+        task.join("TASK.md"),
+        "# Menu bar app
+
+Kind: build
+",
+    )
+    .unwrap();
+    let folder = task.to_str().unwrap();
+    let sep = std::path::MAIN_SEPARATOR;
+
+    let first = run(&home, &["pin", &format!("continue {folder}")]);
+    assert_eq!(first.status.code(), Some(0));
+    let again = run(&home, &["pin", &format!("continue {folder}{sep}")]);
+    assert_eq!(again.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&again.stdout);
+    assert!(
+        stdout.contains(&format!("already pinned for tonight: continue {folder}")),
+        "stdout: {stdout}"
+    );
+    let twice = run(&home, &["pin", &format!("continue {folder}{sep}{sep}")]);
+    assert!(String::from_utf8_lossy(&twice.stdout).contains("already pinned"));
+    assert_eq!(
+        std::fs::read_to_string(home.join("queue.md")).unwrap(),
+        format!(
+            "- continue {folder}
+"
+        )
+    );
+}

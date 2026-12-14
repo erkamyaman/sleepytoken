@@ -200,7 +200,11 @@ fn pin_text(text: Vec<String>) -> Result<String> {
         bail!("nothing to pin");
     }
     if let Some(folder) = text.trim().strip_prefix("continue ") {
-        let dir = util::expand(folder.trim());
+        // Tab completion adds a trailing `/`: the same folder must pin once.
+        let folder = folder.trim();
+        let trimmed = folder.trim_end_matches(std::path::is_separator);
+        let folder = if trimmed.is_empty() { folder } else { trimmed };
+        let dir = util::expand(folder);
         if !dir.join("TASK.md").is_file() {
             bail!(
                 "no task to continue at {} (it has no TASK.md)",
@@ -215,6 +219,7 @@ fn pin_text(text: Vec<String>) -> Result<String> {
             }
             return Ok(format!("continue {folder}"));
         }
+        return Ok(format!("continue {folder}"));
     }
     Ok(text)
 }

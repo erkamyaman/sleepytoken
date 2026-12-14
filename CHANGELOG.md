@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `pin "continue <folder>/"` with a trailing `/` (or `\` on Windows), as tab completion gives it, is the same pin as `continue <folder>`: the second `pin` says `already pinned for tonight`. Before, the folder was kept as typed, so the night made two tasks from it, `menu-bar-app` and `menu-bar-app-2`, both working in the one folder (#366).
 - The value of an `Authorization: Basic ...` header, in any case, is hidden, like `Bearer`: `Authorization: Basic [redacted]`. Before, the encoded user name and password stayed in the idea. Words like `Basic authentication` are left alone (#346, #395 by @jay23606).
 - README: the example night shows the start line `run` prints today, `23:41 → 07:30 (7h 49m) · 90m/run · max 6 tasks · results in ... · Ctrl-C stops and still writes the report`, and the time left on the `▸ grilling` line. Before, it showed `until Wed 07:30 · results in ...` and `▸ grilling grok-adapter` (#369, #396 by @nk2271223-mech).
 - goose's sessions are read from `$XDG_DATA_HOME/goose/sessions` when `XDG_DATA_HOME` is set, as goose keeps them there, and so are OpenCode's older `storage` files. Before, only `~/.local/share/goose/sessions` was read, so with `XDG_DATA_HOME` set no goose session was mined and `ideas` did not list goose (#380, #397 by @JuanMCanchala).
