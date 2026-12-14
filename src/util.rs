@@ -22,6 +22,8 @@ pub fn expand(path: &str) -> PathBuf {
 pub fn tilde(path: &Path) -> String {
     let home = home();
     match path.strip_prefix(&home) {
+        // The home folder itself is `~`, as `expand` reads it, not `~/`.
+        Ok(rest) if !home.as_os_str().is_empty() && rest.as_os_str().is_empty() => "~".into(),
         Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
         _ => path.display().to_string(),
     }
@@ -30,6 +32,12 @@ pub fn tilde(path: &Path) -> String {
 /// [`tilde`], quoted for a shell when it needs it, so a command built with it can be pasted as
 /// is: `~/'My Projects/app'`. The `~/` stays outside the quotes, where the shell expands it.
 pub fn shell_path(path: &Path) -> String {
+    // The home folder alone is `~`, which needs no quotes and quoted would not expand. A folder
+    // that is really named `~` is not the home folder and keeps its quotes.
+    let home = home();
+    if !home.as_os_str().is_empty() && path == home {
+        return "~".into();
+    }
     let short = tilde(path);
     let plain = |c: char| {
         c.is_ascii_alphanumeric() || "/._-+@%,:=".contains(c) || (cfg!(windows) && c == '\\')
@@ -42,6 +50,16 @@ pub fn shell_path(path: &Path) -> String {
         return short;
     }
     format!("{head}'{}'", rest.replace('\'', "'\\''"))
+}
+
+/// A percent the user set, as they wrote it: `20` stays `20` and `12.5` stays `12.5`, not
+/// rounded to `12`.
+pub fn set_percent(p: f64) -> String {
+    if p.fract() == 0.0 {
+        format!("{p:.0}")
+    } else {
+        format!("{p}")
+    }
 }
 
 pub fn state_dir() -> PathBuf {
@@ -564,6 +582,11 @@ mod tests {
     fn shell_paths_are_quoted_only_when_they_need_it() {
         let home = home();
         assert_eq!(shell_path(&home.join("code/app")), "~/code/app");
+        // The home folder itself is `~`: not `~/`, and not `~/''`, an empty quoted name.
+        assert_eq!(tilde(&home), "~");
+        assert_eq!(shell_path(&home), "~");
+        assert_eq!(expand(&tilde(&home)), home);
+        assert_eq!(shell_path(Path::new("~")), "'~'");
         assert_eq!(
             shell_path(&home.join("My Projects/app")),
             "~/'My Projects/app'"

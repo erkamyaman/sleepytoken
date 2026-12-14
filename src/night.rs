@@ -42,7 +42,14 @@ pub struct AgentState {
     pub limits: u32,
     pub failures_in_row: u32,
     pub retired: bool,
-    pub minutes: i64,
+    pub worked: chrono::Duration,
+}
+
+impl AgentState {
+    pub(crate) fn record_run(&mut self, elapsed: chrono::Duration) {
+        self.runs += 1;
+        self.worked += elapsed;
+    }
 }
 
 struct Shared {
@@ -125,9 +132,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     if opts.max_tasks == 0 {
         bail!("max_tasks must be at least 1");
     }
+    let every = agents::all(cfg);
     // A mistyped --agents name is reported now, not after --at has waited all evening.
     if let Some(only) = &opts.only_agents {
-        let every = agents::all(cfg);
         // `agents::all` leaves out an agent with `enabled = false`, so a name that
         // the config knows but turned off needs its own message (#231).
         let mut disabled: Vec<String> = Vec::new();
@@ -164,6 +171,26 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let sched = &opts.schedule;
     if sched.wake <= sched.start_at.unwrap_or(now) {
         bail!("the wake time has already passed");
+    }
+    let mut runnable: Vec<Agent> = every.iter().filter(|a| a.path.is_some()).cloned().collect();
+    if let Some(only) = &opts.only_agents {
+        runnable.retain(|a| only.contains(&a.name));
+    }
+    if runnable.is_empty() {
+        if let Some(only) = &opts.only_agents {
+            bail!(
+                "no agent in --agents is on PATH (looked for {})",
+                only.join(", ")
+            );
+        }
+        bail!(
+            "no coding agent found on PATH (looked for {})",
+            every
+                .iter()
+                .map(|a| a.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
     }
     if let Some(start_at) = sched.start_at
         && start_at > now
@@ -210,27 +237,6 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     };
     log.emit("start", "", "", &message);
 
-    let every = agents::all(cfg);
-    let mut runnable: Vec<Agent> = every.iter().filter(|a| a.path.is_some()).cloned().collect();
-    if let Some(only) = &opts.only_agents {
-        runnable.retain(|a| only.contains(&a.name));
-    }
-    if runnable.is_empty() {
-        if let Some(only) = &opts.only_agents {
-            bail!(
-                "no agent in --agents is on PATH (looked for {})",
-                only.join(", ")
-            );
-        }
-        bail!(
-            "no coding agent found on PATH (looked for {})",
-            every
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-    }
     let mut states: Vec<AgentState> = runnable
         .into_iter()
         .map(|mut agent| {
@@ -250,7 +256,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 limits: 0,
                 failures_in_row: 0,
                 retired: reserved,
-                minutes: 0,
+                worked: chrono::Duration::zero(),
             }
         })
         .collect();
@@ -262,7 +268,8 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 &s.agent.name,
                 "",
                 &format!(
-                    "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                    "at {left:.0}% left (reserve {}%), keeping the rest for morning",
+                    util::set_percent(reserve)
                 ),
             );
         }
@@ -335,6 +342,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         task_list.push(t);
     }
     for pin in take_queue() {
+        if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
+            continue;
+        }
         let t = tasks::pinned(
             &pin,
             "You pinned this with `sleepytoken pin`.",
@@ -606,7 +616,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     me,
                     "",
                     &format!(
-                        "at {left:.0}% left (reserve {reserve:.0}%), keeping the rest for morning"
+                        "at {left:.0}% left (reserve {}%), keeping the rest for morning",
+                        util::set_percent(reserve)
                     ),
                 );
                 break;
@@ -790,7 +801,10 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                 if let Some((left, reserve)) = reserve_hit(&agent, &current) {
                     low_saved = true;
                     stop_for_reserve = true;
-                    low_reason = Some(format!("{left:.0}% left, reserve {reserve:.0}%"));
+                    low_reason = Some(format!(
+                        "{left:.0}% left, reserve {}%",
+                        util::set_percent(reserve)
+                    ));
                 } else if !low_saved
                     && let Some(left) = current.min_left_percent()
                     && left <= opts.save_at
@@ -835,8 +849,7 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
 
         let mut s = lock();
         let st = &mut s.agents[i];
-        st.runs += 1;
-        st.minutes += (Local::now() - started).num_minutes();
+        st.record_run(Local::now() - started);
         let ended_externally = match &outcome {
             Outcome::Timeout(at) => *at >= sched.wake || runner::stopped(),
             _ => false,
@@ -870,8 +883,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
                     me,
                     &task.slug,
                     &format!(
-                        "reached its {:.0}% morning reserve · {} goes back in the queue",
-                        agent.reserve_percent.unwrap_or(0.0),
+                        "reached its {}% morning reserve · {} goes back in the queue",
+                        util::set_percent(agent.reserve_percent.unwrap_or(0.0)),
                         task.slug
                     ),
                 );
