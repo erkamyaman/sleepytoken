@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `sleepytoken init` names a notes folder once when two spellings lead to it, like `~/notes` and `~/Notes` on macOS, or a link: `# Found notes in ~/notes:`. Before, it listed `~/notes, ~/Notes`, in its output and in the comment of the starter config (#216, #241 by @qinghuanandejiangshi).
+- `run --for` takes long unit names, like `--for 2hours`, `--for 90mins` or `--for 1hour30mins`, as limit messages do: `sec`, `second`, `min`, `minute`, `hr`, `hour` and `day`, with or without an `s`. Before, only `s`, `m`, `min`, `h` and `d` were known, so `--for 2hours` was refused while `--for 90min` worked (#221, #240 by @openagents-bot).
+- `reserve_percent` under `[agents.<name>]` must be between 0 and 100, like `--reserve`: `sleepytoken run` and `sleepytoken config` fail with `[agents.codex] reserve_percent must be between 0 and 100 (got 101)`. Before, `config` showed `reserve 101%`, and at night an agent that reports its budget left was always held back for the morning, so it never ran. `save_at_percent` is checked the same way (#214, #226 by @cykaan).
+
+## 1.1.0 (2026-12-14)
+
+- A custom agent whose command has a folder in it, like `./bin/my-agent`, is found from the folder sleepytoken was started in and run by its full path. Before, `status` showed it as installed, but each run started in the task folder and failed with `No such file or directory` (#232).
+- Repository note files are found whatever their case, like `todo.md` or `Ideas.md`, and their location uses the name on disk. Before, only the upper-case names were looked up: on Linux `todo.md` was not read as a note, and on macOS its lines counted twice, once at a `TODO.md` path that does not exist (#208).
+- Azure OpenAI's limit line, `Please retry after 6 seconds.`, sets the wake-up six seconds on, and `try again after 2 minutes` is read the same way. Before, `retry after` was not read, so the night waited `retry_minutes` instead. Qwen's `retry after the reset time`, with no span, is still not a wait (#229).
 - `run --agents codex` with `[agents.codex] enabled = false` in the config fails with `'codex' is disabled in the config (enabled = false) in --agents`. Before, it said `unknown agent 'codex'`, though `sleepytoken config` shows codex as `disabled`. A name the config does not know still gets the `unknown agent` message (#231).
 - `run --out=~/nights` writes to `$HOME/nights`, like `out = "~/nights"` in the config. Before, the shell left a `~` after `=` as it was, so a folder named `~` was made in the current directory. A path without `~` is used as is (#230).
 - `sleepytoken config` marks a `picker` that names no agent, like a mistyped `picker = "codx"`, with `(unknown agent, not used)`. Before, it showed the name as if it were applied, while the night passed it over and let the usual order choose the agent that picks the work (#222, #227 by @cykaan).
@@ -9,9 +18,6 @@
 - `retry_minutes = 0` in the config fails with `retry_minutes in config must be at least 1`, in `sleepytoken run` and `sleepytoken config`, like `run_minutes = 0`. Before, `config` showed `0m retry` as if the file were fine, and an agent that hit a limit without a reset time was asked again at once, all night (#223, #225 by @cykaan).
 - Task folder names keep accented Latin letters as plain ones, so `Çeviri dosyalarını güncelle` becomes `ceviri-dosyalarini-guncelle` instead of `eviri-dosyalar-n-g-ncelle`, and `Straße` becomes `strasse`. A title with no Latin letters still gives `task` (#218).
 - The grill step marks each answer with its source, and an answer nothing in your notes, sessions or files backs as `Source: guess`. The morning report opens with a *Guessed answers* section listing those questions per task, with what would settle each one, and the summary line says how many there are to check (`2 guesses to check`). Before, a guess read like any other answer in `GRILL.md`.
-
-## 1.1.0 (2026-12-13)
-
 - Repositories reachable under two names, like `~/code` and `~/Code` on macOS, or through a link, are found once, so each TODO comment counts as one mention instead of two (#98).
 - Ideas hide more kinds of keys as `[redacted]`: temporary AWS keys (`ASIA…`, like `AKIA…`), Stripe secret and restricted keys (`sk_live_…`, `sk_test_…`, `rk_live_…`, `rk_test_…`), GitLab personal access tokens (`glpat-…`) and Hugging Face tokens (`hf_…`). The test keys are now written in two halves, so secret scanners run on the repository find no AWS key in it (#67, #199 by @cykaan).
 - Copilot's limit line, `Rate limited. Pausing 2 pending messages for 5 minutes before continuing.`, sets the wake-up five minutes on. Before, the wait was not read, so the night waited `retry_minutes` instead. `for` without the pause, as in `Ran the tests for 5 minutes.`, is still not a wait (#198 by @cykaan).
