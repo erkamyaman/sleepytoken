@@ -425,6 +425,8 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     // These files sit outside the agent's session folders, so name the ones `ideas` will read.
     if cfg.source_on("opencode")
         && let Some(agent) = agents.iter().find(|a| a.name == "opencode")
+        // `sessions = []` turns the agent's sessions off, so no database is read either.
+        && !agent.sessions.is_empty()
         && let Some(dbs) = databases_line(&opencode::agent_databases(agent))
     {
         source_parts.push(dbs);
@@ -744,6 +746,9 @@ skip = ["markdown", "my-agent", "claude"]
         );
         let skipped: Config = toml::from_str("[sources]\nskip = [\"opencode\"]\n").unwrap();
         assert!(!format_show(&skipped, None).unwrap().contains("opencode:"));
+        // `sessions = []` turns the agent's sessions off, so its databases are not named.
+        let off: Config = toml::from_str("[agents.opencode]\nsessions = []\n").unwrap();
+        assert!(!format_show(&off, None).unwrap().contains("opencode:"));
     }
 
     #[test]
