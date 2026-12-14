@@ -383,14 +383,17 @@ fn ideas_in_lines(
             continue;
         }
         let item = after_list_marker(line);
-        let unchecked = item
-            .and_then(|rest| {
-                // A short Logseq task is left to the line rules below, so it
-                // still counts under a heading like `# TODO`, as before.
-                rest.strip_prefix("[ ]")
-                    .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
-            })
-            .map(|task| without_task_signs(task.trim()));
+        let unchecked = item.and_then(|rest| {
+            // A short Logseq task is left to the line rules below, so it
+            // still counts under a heading like `# TODO`, as before.
+            rest.strip_prefix("[ ]")
+                .map(|task| without_task_signs(task.trim()))
+                .or_else(|| {
+                    logseq_open_task(rest)
+                        .map(|task| without_task_signs(task.trim()))
+                        .filter(|task| task.len() >= 8)
+                })
+        });
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -414,7 +417,13 @@ fn ideas_in_lines(
         if !heading.is_empty() {
             text.push_str(&format!("(under \"{heading}\") "));
         }
-        text.push_str(unchecked.as_deref().unwrap_or(line));
+        // A short Logseq task that fell through to the line rules is cleaned like the others.
+        let short_task = item.is_some_and(|rest| logseq_open_task(rest).is_some());
+        match unchecked.as_deref() {
+            Some(task) => text.push_str(task),
+            None if short_task => text.push_str(&without_task_signs(line)),
+            None => text.push_str(line),
+        }
         // A comment left open on this line hides the lines after it.
         let continues = if open_comment.is_some() { 0 } else { 2 };
         for next in lines.iter().skip(i + 1).take(continues) {
@@ -589,6 +598,16 @@ mod tests {
         // Under an idea heading, a short task is listed as the line it was.
         let items = lines_with_ideas(
             "# TODO\n- TODO Fix bug\n",
+            "markdown",
+            "n.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "(under \"TODO\") - TODO Fix bug");
+        // A short task with a date is judged on its cleaned text, so it falls back the same way.
+        let items = lines_with_ideas(
+            "# TODO\n- TODO Fix bug 📅 2026-12-18\n",
             "markdown",
             "n.md",
             Local::now(),
