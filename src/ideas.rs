@@ -167,8 +167,26 @@ pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
         .map(|d| (d.to_lowercase(), words(d)))
         .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
         .collect();
+    // Exact text is kept apart from the word sets: a short finished idea
+    // such as `Do it` (from `- [ ] Do it ^long-block-id`) has no words
+    // longer than two letters and is under the substring length limit, so
+    // only an exact match against the saved or normalized history text can
+    // keep it finished.
+    let done_raw: Vec<String> = done
+        .iter()
+        .map(|d| d.trim().to_lowercase())
+        .filter(|raw| !raw.is_empty())
+        .collect();
+    let normalized_done_raw: Vec<String> = done
+        .iter()
+        .map(|d| crate::sources::without_block_id(d.trim()).to_lowercase())
+        .filter(|raw| !raw.is_empty())
+        .collect();
     let already_done = |text: &str, set: &HashSet<String>, markdown: bool| -> bool {
-        let lower = text.to_lowercase();
+        let lower = text.trim().to_lowercase();
+        if done_raw.contains(&lower) || (markdown && normalized_done_raw.contains(&lower)) {
+            return true;
+        }
         let matches = |sets: &[(String, HashSet<String>)]| {
             sets.iter().any(|(raw, dset)| {
                 similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
@@ -423,6 +441,25 @@ mod tests {
             assert_eq!(ranked[0].text, "Match pattern ^echo-foxtrot-golf-hotel");
         }
         let items = vec![item("Match pattern", "markdown", 3.0, 1)];
+        assert!(rank(items, 10, &done).is_empty());
+    }
+
+    #[test]
+    fn completed_short_idea_with_a_block_id_stays_finished() {
+        // `Do it` has no words longer than two letters, so word-set
+        // similarity cannot match it, and the saved text is not a substring
+        // of it. The exact match against the normalized history text must
+        // still keep the completed idea out of the ranking.
+        let items = crate::sources::lines_with_ideas(
+            "- [ ] Do it ^long-block-id\n",
+            "markdown",
+            "notes.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Do it");
+        let done = vec!["Do it ^long-block-id".to_string()];
         assert!(rank(items, 10, &done).is_empty());
     }
 
