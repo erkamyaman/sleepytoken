@@ -56,22 +56,34 @@ fn detected(agent: &agents::Agent) -> DetectedAgent {
     }
 }
 
+fn existing_note_dirs(candidates: &[&str]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for candidate in candidates {
+        let expanded = util::expand(candidate);
+        if !expanded.is_dir() {
+            continue;
+        }
+        let real = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+        if seen.insert(real) {
+            found.push((*candidate).to_string());
+        }
+    }
+    found
+}
+
 pub fn probe_env() -> Probe {
     let agents = agents::all(&Config::default())
         .iter()
         .filter(|a| a.path.is_some())
         .map(detected)
         .collect();
-    let markdown_dirs = [
+    let markdown_dirs = existing_note_dirs(&[
         "~/notes",
         "~/Notes",
         "~/Documents/notes",
         "~/Documents/Notes",
-    ]
-    .into_iter()
-    .filter(|candidate| util::expand(candidate).is_dir())
-    .map(String::from)
-    .collect();
+    ]);
     Probe {
         agents,
         markdown_dirs,
@@ -275,6 +287,7 @@ pub fn run_init(path: &Path, yes: bool, force: bool) -> Result<()> {
 pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     let wake = cfg.wake.as_deref().unwrap_or("08:00");
     validate_wake(wake)?;
+    cfg.check_days()?;
     // `run` fails on this before the night (#147); say so here too instead of `budget 0 tasks`.
     if cfg.max_tasks == Some(0) {
         bail!("max_tasks must be at least 1");
@@ -285,6 +298,7 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     if cfg.retry_minutes == Some(0) {
         bail!("retry_minutes in config must be at least 1");
     }
+    cfg.check_reserves()?;
 
     let path = default_config_path(explicit);
     let state = if path.is_file() {
@@ -306,9 +320,9 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         util::tilde(&cfg.out_dir())
     ));
     lines.push(format!(
-        "  {} {} tasks (first pick {}) · {}m/run · {}m retry · {}d window · save at {}%",
+        "  {} {} (first pick {}) · {}m/run · {}m retry · {}d window · save at {}%",
         ui::bold("budget"),
-        cfg.max_tasks.unwrap_or(6),
+        crate::report::count(cfg.max_tasks.unwrap_or(6), "task", "tasks"),
         cfg.first_pick.unwrap_or(3),
         cfg.run_minutes.unwrap_or(90),
         cfg.retry_minutes.unwrap_or(45),
@@ -420,10 +434,16 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
             {
                 notes.push(format!("sessions: {}", sessions.join(", ")));
             }
+            let mut invalid_patterns = Vec::new();
             if let Some(patterns) = &over.limit_patterns
                 && !patterns.is_empty()
             {
                 notes.push(format!("{} limit pattern(s)", patterns.len()));
+                for pat in patterns {
+                    if regex::Regex::new(pat).is_err() {
+                        invalid_patterns.push(pat.as_str());
+                    }
+                }
             }
             // `agents::all` drops a table that is neither a built-in agent nor has a command, so
             // say so instead of showing it as applied (#134).
@@ -432,6 +452,9 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
             let mut shown = Vec::new();
             if !notes.is_empty() {
                 shown.push(ui::dim(&notes.join(" · ")));
+            }
+            for pat in invalid_patterns {
+                shown.push(ui::amber(&format!("(not a valid regex: {pat})")));
             }
             if ignored {
                 shown.push(ui::amber("(unknown agent, no command)"));
@@ -708,6 +731,32 @@ command = ["my-agent", "--prompt", "{prompt}"]
     }
 
     #[test]
+    fn format_show_marks_invalid_limit_patterns_as_not_a_valid_regex() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.fake]
+command = ["sh", "-c", "echo hi", "{prompt}"]
+limit_patterns = ["out of tokens", "no juice left (plan: free"]
+"#,
+        )
+        .unwrap();
+        let out = format_show(&cfg, None).unwrap();
+        let fake_line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("fake"))
+            .expect("fake line");
+        assert!(fake_line.contains("2 limit pattern(s)"), "{out}");
+        assert!(
+            fake_line.contains("(not a valid regex: no juice left (plan: free)"),
+            "{out}"
+        );
+        assert!(
+            !fake_line.contains("(not a valid regex: out of tokens)"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn notify_answer_accepts_empty_and_http_urls_only() {
         assert_eq!(notify_answer("").unwrap(), None);
         assert_eq!(notify_answer("   ").unwrap(), None);
@@ -738,5 +787,23 @@ command = ["my-agent", "--prompt", "{prompt}"]
 
         assert!(run_init(&path, true, false).is_err());
         run_init(&path, true, true).unwrap();
+    }
+
+    #[test]
+    fn existing_note_dirs_deduplicates_canonical_targets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let alias = tmp.path().join("notes-link");
+        std::fs::create_dir(&notes).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&notes, &alias).unwrap();
+        #[cfg(windows)]
+        let _ = std::os::windows::fs::symlink_dir(&notes, &alias);
+
+        let notes_s = notes.to_string_lossy().into_owned();
+        let alias_s = alias.to_string_lossy().into_owned();
+        let missing_s = tmp.path().join("missing").to_string_lossy().into_owned();
+        let kept = existing_note_dirs(&[notes_s.as_str(), alias_s.as_str(), missing_s.as_str()]);
+        assert_eq!(kept, vec![notes_s]);
     }
 }
