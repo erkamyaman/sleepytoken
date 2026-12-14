@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Markdown notes: a Logseq block property under a task, like `id:: 6571a2b3-...` or `collapsed:: true`, is no longer glued onto the task text. Before, the idea that is ranked and sent to the picking agent ended with a UUID or `collapsed:: true`. A line that only has `::` later on, like `see the Foo::bar docs`, is still part of the task (#201).
 - A custom agent whose command has a folder in it, like `./bin/my-agent`, is found from the folder sleepytoken was started in and run by its full path. Before, `status` showed it as installed, but each run started in the task folder and failed with `No such file or directory` (#232).
 - Repository note files are found whatever their case, like `todo.md` or `Ideas.md`, and their location uses the name on disk. Before, only the upper-case names were looked up: on Linux `todo.md` was not read as a note, and on macOS its lines counted twice, once at a `TODO.md` path that does not exist (#208).
 - Azure OpenAI's limit line, `Please retry after 6 seconds.`, sets the wake-up six seconds on, and `try again after 2 minutes` is read the same way. Before, `retry after` was not read, so the night waited `retry_minutes` instead. Qwen's `retry after the reset time`, with no span, is still not a wait (#229).
