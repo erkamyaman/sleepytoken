@@ -173,19 +173,21 @@ pub fn todos(repos: &[PathBuf], days: u32) -> Vec<Item> {
     items
 }
 
-/// The comment from its `TODO` or `FIXME` on: code before it and a closing
-/// `*/` or `-->` are not part of the idea.
+/// The comment from its `TODO` or `FIXME` up to a closing `*/` or `-->`:
+/// code before or after it is not part of the idea.
 fn todo_text(line: &str) -> &str {
     let start = ["TODO:", "TODO(", "FIXME:", "FIXME("]
         .iter()
         .filter_map(|mark| line.find(mark))
         .min()
         .unwrap_or(0);
-    let text = line[start..].trim();
-    text.strip_suffix("*/")
-        .or_else(|| text.strip_suffix("-->"))
-        .unwrap_or(text)
-        .trim_end()
+    let text = &line[start..];
+    let end = ["*/", "-->"]
+        .iter()
+        .filter_map(|mark| text.find(mark))
+        .min()
+        .unwrap_or(text.len());
+    text[..end].trim_end_matches(|c: char| c == '*' || c.is_whitespace())
 }
 
 pub fn aider(repos: &[PathBuf], days: u32) -> (Vec<Item>, usize) {
@@ -459,6 +461,14 @@ mod tests {
         assert_eq!(
             todo_text("<!-- TODO: link the pricing page from here -->"),
             "TODO: link the pricing page from here"
+        );
+        assert_eq!(
+            todo_text("{/* TODO: move the grid into the new layout */}"),
+            "TODO: move the grid into the new layout"
+        );
+        assert_eq!(
+            todo_text("/** TODO: drop the old grid after the launch **/ grid();"),
+            "TODO: drop the old grid after the launch"
         );
     }
 }
