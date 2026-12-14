@@ -9,6 +9,7 @@ use crate::ideas;
 use crate::report::count;
 
 pub mod notes;
+pub mod opencode;
 pub mod org;
 pub mod repos;
 pub mod sessions;
@@ -48,13 +49,11 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
         if agent.sessions.is_empty() || !cfg.source_on(&agent.name) {
             continue;
         }
-        let (found, files) = sessions::read_agent(agent, cfg.days(), &cfg.out_dir());
-        if files > 0 {
-            add(
-                &format!("{} sessions", agent.name),
-                found,
-                count(files, "file", "files"),
-            );
+        let (found, files, problems) = sessions::read_agent(agent, cfg.days(), &cfg.out_dir());
+        if files > 0 || !problems.is_empty() {
+            let mut note = vec![count(files, "file", "files")];
+            note.extend(problems);
+            add(&format!("{} sessions", agent.name), found, note.join(" · "));
         }
     }
 
