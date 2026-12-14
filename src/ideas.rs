@@ -147,6 +147,20 @@ pub fn base_score(item: &Item) -> f64 {
     item.weight * recency(item.when)
 }
 
+/// Remembered completion text without its trailing block ID. History saved
+/// before block IDs were dropped may carry the ID itself, or, for a long
+/// digit-bearing ID that redaction mistook for a secret, `^[redacted]` in
+/// its place. Both forms normalize to the text the note now shows.
+fn without_remembered_block_id(text: &str) -> &str {
+    if let Some(before) = text.strip_suffix(" ^[redacted]") {
+        let before = before.trim_end();
+        if !before.is_empty() {
+            return before;
+        }
+    }
+    crate::sources::without_block_id(text)
+}
+
 pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
     // A task finished before block IDs were dropped may be remembered with
     // its ID, as in `Fix cache bug ^alpha-bravo-charlie-delta`, while the
@@ -163,7 +177,7 @@ pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
         .collect();
     let normalized_done_sets: Vec<(String, HashSet<String>)> = done
         .iter()
-        .map(|d| crate::sources::without_block_id(d.trim()))
+        .map(|d| without_remembered_block_id(d.trim()))
         .map(|d| (d.to_lowercase(), words(d)))
         .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
         .collect();
@@ -179,7 +193,7 @@ pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
         .collect();
     let normalized_done_raw: Vec<String> = done
         .iter()
-        .map(|d| crate::sources::without_block_id(d.trim()).to_lowercase())
+        .map(|d| without_remembered_block_id(d.trim()).to_lowercase())
         .filter(|raw| !raw.is_empty())
         .collect();
     let already_done = |text: &str, set: &HashSet<String>, markdown: bool| -> bool {
@@ -460,6 +474,41 @@ mod tests {
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].text, "Do it");
         let done = vec!["Do it ^long-block-id".to_string()];
+        assert!(rank(items, 10, &done).is_empty());
+    }
+
+    #[test]
+    fn completed_short_idea_remembered_with_a_redacted_block_id_stays_finished() {
+        // Before block IDs were dropped, a long digit-bearing ID was
+        // redacted as secret-like, so history remembers `Do it
+        // ^[redacted]` while extraction now yields just `Do it`. The
+        // normalized history text must drop that suffix too, or the
+        // completed short idea reappears.
+        let items = crate::sources::lines_with_ideas(
+            "- [ ] Do it ^0123456789abcdef0123456789abcdef01234567\n",
+            "markdown",
+            "notes.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Do it");
+        let done = vec!["Do it ^[redacted]".to_string()];
+        assert!(rank(items, 10, &done).is_empty());
+
+        // The redacted suffix is only normalized for Markdown candidates:
+        // a Bear task whose own trailing `^...` is literal text still ranks.
+        let done = vec!["Match pattern ^[redacted]".to_string()];
+        let items = vec![item(
+            "Match pattern ^echo-foxtrot-golf-hotel",
+            "Bear",
+            3.0,
+            1,
+        )];
+        let ranked = rank(items, 10, &done);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].text, "Match pattern ^echo-foxtrot-golf-hotel");
+        let items = vec![item("Match pattern", "markdown", 3.0, 1)];
         assert!(rank(items, 10, &done).is_empty());
     }
 
