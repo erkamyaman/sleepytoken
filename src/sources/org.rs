@@ -489,6 +489,7 @@ pub fn parse(
             repo: None,
             weight,
             ended_with: None,
+            pre_strip_len: None,
         });
     };
 

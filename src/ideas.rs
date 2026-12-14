@@ -179,7 +179,11 @@ pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
     let mut groups: Vec<(HashSet<String>, Candidate)> = Vec::new();
     for item in items {
         let text = redact(&item.text);
-        if text.trim().len() < 12 {
+        // An item whose block ID was dropped is measured as written, so
+        // dropping the ID cannot make it too short to rank. Text that was
+        // already too short before stripping is still dropped.
+        let written_len = item.pre_strip_len.unwrap_or_else(|| text.trim().len());
+        if text.trim().len() < 12 && written_len < 12 {
             continue;
         }
         let set = words(&text);
@@ -244,6 +248,7 @@ mod tests {
             repo: None,
             weight,
             ended_with: None,
+            pre_strip_len: None,
         }
     }
 
@@ -419,5 +424,37 @@ mod tests {
         }
         let items = vec![item("Match pattern", "markdown", 3.0, 1)];
         assert!(rank(items, 10, &done).is_empty());
+    }
+
+    #[test]
+    fn short_task_with_a_long_block_id_still_ranks() {
+        // No heading to pad the text: as written, `Fix bug
+        // ^long-block-id` passed the length check in `rank`, so dropping
+        // the ID must not drop the task. The ID stays out of the text.
+        let items = crate::sources::lines_with_ideas(
+            "- [ ] Fix bug ^long-block-id\n",
+            "markdown",
+            "notes.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "Fix bug");
+        assert_eq!(items[0].weight, 3.0);
+        let ranked = rank(items, 10, &[]);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].text, "Fix bug");
+
+        // Already too short as written (`Fix bug ^id` is 11 bytes), so it
+        // is still dropped, as it was before block IDs were stripped.
+        let items = crate::sources::lines_with_ideas(
+            "- [ ] Fix bug ^id\n",
+            "markdown",
+            "notes.md",
+            Local::now(),
+            None,
+        );
+        assert_eq!(items.len(), 1);
+        assert!(rank(items, 10, &[]).is_empty());
     }
 }

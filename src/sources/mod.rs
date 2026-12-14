@@ -21,6 +21,13 @@ pub struct Item {
     pub repo: Option<PathBuf>,
     pub weight: f64,
     pub ended_with: Option<String>,
+    /// Length of the text as written, before an Obsidian block ID was
+    /// dropped from it, after the same cut and redaction `rank` applies.
+    /// `None` when nothing was dropped, so `rank` measures `text` itself.
+    /// Dropping the ID must not make an item too short to rank: as
+    /// written it counted, so it still counts, while the ID itself stays
+    /// out of the candidate text.
+    pub pre_strip_len: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -421,8 +428,11 @@ fn ideas_in_lines(
                 .get(i + 1 + continuations.len())
                 .is_none_or(|next| continuation(next, depth, comments).is_none());
         let mut text = String::new();
+        let mut original = String::new();
         if !heading.is_empty() {
-            text.push_str(&format!("(under \"{heading}\") "));
+            let prefix = format!("(under \"{heading}\") ");
+            text.push_str(&prefix);
+            original.push_str(&prefix);
         }
         let first = unchecked_raw.unwrap_or(line);
         text.push_str(if block_ids && continuations.is_empty() {
@@ -430,6 +440,7 @@ fn ideas_in_lines(
         } else {
             first
         });
+        original.push_str(first);
         let last = continuations.len().checked_sub(1);
         for (at, next) in continuations.iter().enumerate() {
             text.push(' ');
@@ -438,7 +449,16 @@ fn ideas_in_lines(
             } else {
                 next
             });
+            original.push(' ');
+            original.push_str(next);
         }
+        // Only carry the original length when dropping a block ID actually
+        // shortened the text; otherwise `rank` measures the text itself.
+        let pre_strip_len = (original.len() != text.len()).then(|| {
+            ideas::redact(&crate::util::cut(&original, 500))
+                .trim()
+                .len()
+        });
         out.push(Item {
             source: source.to_string(),
             location: format!("{location}:{}", i + 1),
@@ -447,6 +467,7 @@ fn ideas_in_lines(
             repo: repo.clone(),
             weight,
             ended_with: None,
+            pre_strip_len,
         });
     }
     out
