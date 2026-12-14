@@ -27,6 +27,23 @@ pub fn tilde(path: &Path) -> String {
     }
 }
 
+/// [`tilde`], quoted for a shell when it needs it, so a command built with it can be pasted as
+/// is: `~/'My Projects/app'`. The `~/` stays outside the quotes, where the shell expands it.
+pub fn shell_path(path: &Path) -> String {
+    let short = tilde(path);
+    let plain = |c: char| {
+        c.is_ascii_alphanumeric() || "/._-+@%,:=".contains(c) || (cfg!(windows) && c == '\\')
+    };
+    let (head, rest) = match short.strip_prefix("~/") {
+        Some(rest) => ("~/", rest),
+        None => ("", short.as_str()),
+    };
+    if !rest.is_empty() && rest.chars().all(plain) {
+        return short;
+    }
+    format!("{head}'{}'", rest.replace('\'', "'\\''"))
+}
+
 pub fn state_dir() -> PathBuf {
     match std::env::var_os("SLEEPYTOKEN_HOME") {
         Some(dir) => PathBuf::from(dir),
@@ -37,7 +54,7 @@ pub fn state_dir() -> PathBuf {
 pub fn which(bin: &str) -> Option<PathBuf> {
     let candidate = Path::new(bin);
     if candidate.components().count() > 1 {
-        return candidate.is_file().then(|| candidate.to_path_buf());
+        return (candidate.is_file() && is_executable(candidate)).then(|| candidate.to_path_buf());
     }
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path).find_map(|dir| find_in(&dir, bin, cfg!(windows)))
@@ -70,7 +87,7 @@ fn find_in(dir: &Path, bin: &str, windows: bool) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn is_executable(path: &Path) -> bool {
+pub fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(path)
         .map(|m| m.permissions().mode() & 0o111 != 0)
@@ -78,7 +95,7 @@ fn is_executable(path: &Path) -> bool {
 }
 
 #[cfg(not(unix))]
-fn is_executable(_path: &Path) -> bool {
+pub fn is_executable(_path: &Path) -> bool {
     true
 }
 
@@ -240,10 +257,23 @@ pub fn run_capture(cmd: &mut Command, limit: Duration) -> Option<Output> {
         .spawn()
         .ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
+    // The reader fills a shared buffer instead of being joined: a process the command left
+    // running in the background keeps the pipe open after the command itself has exited or been
+    // killed, and reading to the end would then wait for that process too, however long it runs.
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (done_tx, done) = std::sync::mpsc::channel::<()>();
+    let filling = std::sync::Arc::clone(&buf);
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = stdout.read(&mut chunk) {
+            if n == 0 {
+                break;
+            }
+            if let Ok(mut b) = filling.lock() {
+                b.extend_from_slice(&chunk[..n]);
+            }
+        }
+        let _ = done_tx.send(());
     });
     let start = Instant::now();
     let status = loop {
@@ -257,7 +287,10 @@ pub fn run_capture(cmd: &mut Command, limit: Duration) -> Option<Output> {
             }
         }
     };
-    let buf = reader.join().unwrap_or_default();
+    // Once the command has exited or been killed, give the pipe a moment to drain, then take
+    // what came.
+    let _ = done.recv_timeout(Duration::from_secs(2));
+    let buf = buf.lock().map(|b| b.clone()).unwrap_or_default();
     Some(Output {
         ok: status.is_some_and(|s| s.success()),
         stdout: String::from_utf8_lossy(&buf).into_owned(),
@@ -288,17 +321,37 @@ pub fn slug(text: &str) -> String {
 }
 
 fn ascii_fold(ch: char) -> Option<&'static str> {
-    Some(match ch {
-        'á' | 'Á' | 'à' | 'À' | 'â' | 'Â' | 'ä' | 'Ä' => "a",
-        'ç' | 'Ç' => "c",
-        'é' | 'É' | 'è' | 'È' | 'ê' | 'Ê' => "e",
-        'ğ' | 'Ğ' => "g",
-        'í' | 'Í' | 'ı' | 'İ' => "i",
-        'ñ' | 'Ñ' => "n",
-        'ó' | 'Ó' | 'ô' | 'Ô' | 'ö' | 'Ö' => "o",
-        'ş' | 'Ş' => "s",
-        'ß' | 'ẞ' => "ss",
-        'ú' | 'Ú' | 'ü' | 'Ü' => "u",
+    // Latin-1 and Latin Extended-A letters, lower and upper case, as their plain letters.
+    // `İ` lower-cases to `i` plus a combining dot, so it is named here.
+    if ch == 'İ' {
+        return Some("i");
+    }
+    Some(match ch.to_lowercase().next().unwrap_or(ch) {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'æ' => "ae",
+        'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+        'ď' | 'đ' | 'ð' => "d",
+        'é' | 'è' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+        'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+        'ĥ' | 'ħ' => "h",
+        'í' | 'ì' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+        'ĳ' => "ij",
+        'ĵ' => "j",
+        'ķ' | 'ĸ' => "k",
+        'ĺ' | 'ļ' | 'ľ' | 'ŀ' | 'ł' => "l",
+        'ñ' | 'ń' | 'ņ' | 'ň' | 'ŉ' => "n",
+        'ŋ' => "ng",
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' | 'ō' | 'ŏ' | 'ő' => "o",
+        'œ' => "oe",
+        'ŕ' | 'ŗ' | 'ř' => "r",
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ſ' => "s",
+        'ß' => "ss",
+        'ţ' | 'ť' | 'ŧ' => "t",
+        'þ' => "th",
+        'ú' | 'ù' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+        'ŵ' => "w",
+        'ý' | 'ÿ' | 'ŷ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
         _ => return None,
     })
 }
@@ -313,7 +366,7 @@ pub fn cut(text: &str, max: usize) -> String {
     out
 }
 
-/// Parses one or more number+unit pairs such as `90m`, `6H` or `1h30m`. A total of zero
+/// Parses one or more number+unit pairs such as `90m`, `6H`, `1h30m` or `2hours`. A total of zero
 /// (`0m`, `0h0m`) is `None`: no night is that short.
 pub fn parse_duration(text: &str) -> Option<Duration> {
     let mut rest = text.trim();
@@ -330,10 +383,10 @@ pub fn parse_duration(text: &str) -> Option<Duration> {
             .unwrap_or(tail.len());
         let (unit, tail) = tail.split_at(end);
         let secs = match unit.to_ascii_lowercase().as_str() {
-            "s" => n,
-            "m" | "min" => n.checked_mul(60)?,
-            "h" => n.checked_mul(3600)?,
-            "d" => n.checked_mul(86_400)?,
+            "s" | "sec" | "secs" | "second" | "seconds" => n,
+            "m" | "min" | "mins" | "minute" | "minutes" => n.checked_mul(60)?,
+            "h" | "hr" | "hrs" | "hour" | "hours" => n.checked_mul(3600)?,
+            "d" | "day" | "days" => n.checked_mul(86_400)?,
             _ => return None,
         };
         total = total.checked_add(secs)?;
@@ -395,6 +448,11 @@ mod tests {
         }
         assert_eq!(find_in(&old, "codex", false), None);
         assert_eq!(find_in(&new, "codex", false), Some(new.join("codex")));
+        assert_eq!(which(&old.join("codex").to_string_lossy()), None);
+        assert_eq!(
+            which(&new.join("codex").to_string_lossy()),
+            Some(new.join("codex"))
+        );
     }
 
     #[test]
@@ -453,6 +511,46 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn run_capture_stops_at_its_limit_when_a_child_keeps_the_output_open() {
+        // `sh` starts a background `sleep` that inherits stdout, then waits too long itself.
+        let start = Instant::now();
+        let out = run_capture(
+            Command::new("sh").args(["-c", "echo started; sleep 30 & sleep 30"]),
+            Duration::from_millis(300),
+        )
+        .unwrap();
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(!out.ok);
+        assert_eq!(out.stdout, "started\n");
+        // A command that finishes in time still gives all its output.
+        let out = run_capture(
+            Command::new("sh").args(["-c", "echo one; echo two"]),
+            Duration::from_secs(10),
+        )
+        .unwrap();
+        assert!(out.ok);
+        assert_eq!(out.stdout, "one\ntwo\n");
+    }
+
+    #[test]
+    fn shell_paths_are_quoted_only_when_they_need_it() {
+        let home = home();
+        assert_eq!(shell_path(&home.join("code/app")), "~/code/app");
+        assert_eq!(
+            shell_path(&home.join("My Projects/app")),
+            "~/'My Projects/app'"
+        );
+        assert_eq!(shell_path(&home.join("Kaan's app")), "~/'Kaan'\\''s app'");
+        assert_eq!(shell_path(Path::new("/srv/app")), "/srv/app");
+        assert_eq!(shell_path(Path::new("/srv/my app")), "'/srv/my app'");
+    }
+
     #[test]
     fn slugs() {
         assert_eq!(slug("Build a Grok adapter!"), "build-a-grok-adapter");
@@ -465,6 +563,25 @@ mod tests {
             slug("Ç Ğ İ Ö Ş Ü Ä ẞ Á À Â É È Ê Í Ó Ô Ú Ñ"),
             "c-g-i-o-s-u-a-ss-a-a-a-e-e-e-i-o-o-u-n"
         );
+        // Portuguese, French, Nordic, Polish, Czech and Hungarian letters fold too.
+        assert_eq!(slug("Ações de migração"), "acoes-de-migracao");
+        assert_eq!(
+            slug("Noël à Montréal, très naïve"),
+            "noel-a-montreal-tres-naive"
+        );
+        assert_eq!(slug("Smørrebrød på Ærø"), "smorrebrod-pa-aero");
+        assert_eq!(slug("Zażółć gęślą jaźń"), "zazolc-gesla-jazn");
+        assert_eq!(slug("Přidat úložiště"), "pridat-uloziste");
+        assert_eq!(slug("Őrült ŰRLAP"), "orult-urlap");
+        assert_eq!(slug("Œuvre Þing"), "oeuvre-thing");
+        assert_eq!(slug("ĳsselmeer Ĳssel"), "ijsselmeer-ijssel");
+        assert_eq!(slug("Ŋoŋo kĸ ŉ ſ"), "ngongo-kk-n-s");
+        // Every letter of Latin-1 and Latin Extended-A has a fold.
+        for ch in
+            ('\u{c0}'..='\u{17f}').filter(|c| c.is_alphabetic() && *c != '\u{f7}' && *c != '\u{d7}')
+        {
+            assert!(ascii_fold(ch).is_some(), "{ch} (U+{:04X})", ch as u32);
+        }
         assert_eq!(slug("修复登录"), "task");
         assert_eq!(
             slug(&format!("{}ß", "x".repeat(39))),
@@ -494,6 +611,26 @@ mod tests {
         assert_eq!(parse_duration("0h"), None);
         assert_eq!(parse_duration("0h0m"), None);
         assert_eq!(parse_duration("0h30m"), Some(Duration::from_secs(1800)));
+        // Long unit spellings, as `limits::parse_reset` accepts.
+        assert_eq!(parse_duration("90mins"), Some(Duration::from_secs(5400)));
+        assert_eq!(parse_duration("2hr"), Some(Duration::from_secs(7200)));
+        assert_eq!(parse_duration("8hrs"), Some(Duration::from_secs(28_800)));
+        assert_eq!(parse_duration("2hours"), Some(Duration::from_secs(7200)));
+        assert_eq!(
+            parse_duration("1hour30mins"),
+            Some(Duration::from_secs(5400))
+        );
+        assert_eq!(
+            parse_duration("1 Hour 30 Minutes"),
+            Some(Duration::from_secs(5400))
+        );
+        assert_eq!(parse_duration("2days"), Some(Duration::from_secs(172_800)));
+        assert_eq!(parse_duration("1day"), Some(Duration::from_secs(86_400)));
+        assert_eq!(parse_duration("30SECS"), Some(Duration::from_secs(30)));
+        assert_eq!(parse_duration("1second"), Some(Duration::from_secs(1)));
+        assert_eq!(parse_duration("0mins"), None);
+        assert_eq!(parse_duration("2hourz"), None);
+        assert_eq!(parse_duration("90 mi"), None);
     }
 
     #[test]

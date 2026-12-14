@@ -91,7 +91,8 @@ const BUILTINS: &[Builtin] = &[
             r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)",
             r"(?i)RESOURCE_EXHAUSTED",
         ],
-        sessions: &[("~/.gemini/tmp", &["json"], Some("/chats/"))],
+        // `.jsonl` since Gemini CLI writes one record per line; `.json` before that.
+        sessions: &[("~/.gemini/tmp", &["json", "jsonl"], Some("/chats/"))],
         usage: UsageKind::Gemini,
     },
     Builtin {
@@ -112,16 +113,23 @@ const BUILTINS: &[Builtin] = &[
             r"(?i)RESOURCE_EXHAUSTED",
             r"(?i)(?:5-hour|five[- ]hour) limit",
         ],
-        sessions: &[(
-            "~/.gemini/antigravity-cli/brain",
-            &["jsonl"],
-            Some("transcript.jsonl"),
-        )],
+        sessions: &[
+            (
+                "~/.gemini/antigravity-cli/brain",
+                &["jsonl"],
+                Some("transcript.jsonl"),
+            ),
+            (
+                "~/.gemini/antigravity/brain",
+                &["jsonl"],
+                Some("transcript.jsonl"),
+            ),
+        ],
         usage: UsageKind::Agy,
     },
     Builtin {
         name: "grok",
-        command: &["grok", "--prompt", "{prompt}"],
+        command: &["grok", "-p", "{prompt}"],
         limits: &[],
         sessions: &[("~/.grok", &["json", "jsonl"], None)],
         usage: UsageKind::None,
@@ -176,7 +184,12 @@ const BUILTINS: &[Builtin] = &[
         name: "qwen",
         command: &["qwen", "--yolo", "{prompt}"],
         limits: &[r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)"],
-        sessions: &[("~/.qwen/tmp", &["json"], Some("/chats/"))],
+        // Current Qwen Code writes `projects/<project>/chats/<session>.jsonl`; older versions
+        // wrote `tmp/<hash>/chats/*.json`, as Gemini CLI did.
+        sessions: &[
+            ("~/.qwen/projects", &["jsonl"], Some("/chats/")),
+            ("~/.qwen/tmp", &["json"], Some("/chats/")),
+        ],
         usage: UsageKind::None,
     },
     Builtin {
@@ -197,7 +210,8 @@ const BUILTINS: &[Builtin] = &[
         name: "goose",
         command: &["goose", "run", "-t", "{prompt}"],
         limits: &[r"(?i)credits exhausted"],
-        sessions: &[("~/.local/share/goose/sessions", &["jsonl"], None)],
+        // `sessions.db` since goose 1.10; the `.jsonl` files of older versions stay on disk.
+        sessions: &[("~/.local/share/goose/sessions", &["jsonl", "db"], None)],
         usage: UsageKind::None,
     },
     Builtin {
@@ -227,6 +241,23 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTINS.iter().any(|b| b.name == name)
 }
 
+/// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` and Codex in `$CODEX_HOME` when those
+/// are set, instead of `~/.claude` and `~/.codex`: a session folder follows them.
+fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
+    for (home, key) in [
+        ("~/.claude", "CLAUDE_CONFIG_DIR"),
+        ("~/.codex", "CODEX_HOME"),
+    ] {
+        if let Some(rest) = dir.strip_prefix(home)
+            && (rest.is_empty() || rest.starts_with('/'))
+            && let Some(moved) = env(key).filter(|v| !v.trim().is_empty())
+        {
+            return format!("{}{rest}", moved.trim_end_matches(['/', '\\']));
+        }
+    }
+    dir.to_string()
+}
+
 pub fn all(cfg: &Config) -> Vec<Agent> {
     let mut out: Vec<Agent> = BUILTINS
         .iter()
@@ -238,7 +269,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
                 .sessions
                 .iter()
                 .map(|(dir, exts, contains)| SessionDir {
-                    dir: dir.to_string(),
+                    dir: moved_home(dir, |key| std::env::var(key).ok()),
                     exts: exts.iter().map(|s| s.to_string()).collect(),
                     contains: contains.map(str::to_string),
                 })
@@ -282,7 +313,7 @@ pub fn all(cfg: &Config) -> Vec<Agent> {
 fn command_path(bin: &str) -> Option<PathBuf> {
     if bin.starts_with("~/") {
         let path = util::expand(bin);
-        return path.is_file().then_some(path);
+        return (path.is_file() && util::is_executable(&path)).then_some(path);
     }
     if Path::new(bin).components().count() > 1 {
         return command_path_in(bin, &std::env::current_dir().ok()?);
@@ -294,7 +325,7 @@ fn command_path(bin: &str) -> Option<PathBuf> {
 /// absolute: the run starts in the task folder, so a relative path would name another file there.
 fn command_path_in(bin: &str, base: &Path) -> Option<PathBuf> {
     let path = std::path::absolute(base.join(bin)).ok()?;
-    path.is_file().then_some(path)
+    (path.is_file() && util::is_executable(&path)).then_some(path)
 }
 
 fn apply(agent: &mut Agent, over: &AgentOverride) {
@@ -350,6 +381,17 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         std::fs::create_dir(tmp.path().join("bin")).unwrap();
         std::fs::write(tmp.path().join("bin/x"), "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::write(tmp.path().join("bin/plain"), "").unwrap();
+            assert!(command_path_in("./bin/plain", tmp.path()).is_none());
+            std::fs::set_permissions(
+                tmp.path().join("bin/x"),
+                std::fs::Permissions::from_mode(0o755),
+            )
+            .unwrap();
+        }
         let found = command_path_in("./bin/x", tmp.path()).unwrap();
         assert!(found.is_absolute());
         assert_eq!(found, tmp.path().join("bin/x"));
@@ -386,7 +428,10 @@ command = ["/bin/echo"]
         assert!(argv.contains(&"accept-edits".to_string()));
         assert!(argv.contains(&"--sandbox".to_string()));
         assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
-        assert!(agents.iter().any(|a| a.name == "grok"));
+        let mut grok = agents.iter().find(|a| a.name == "grok").unwrap().clone();
+        grok.path = None;
+        let prompt = "two words\nnext line";
+        assert_eq!(grok.argv(prompt), ["grok", "-p", prompt]);
     }
 
     #[test]
@@ -440,5 +485,31 @@ command = ["/bin/echo"]
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn session_folders_follow_claude_config_dir_and_codex_home() {
+        let env = |key: &str| match key {
+            "CLAUDE_CONFIG_DIR" => Some("/work/claude-config/".to_string()),
+            "CODEX_HOME" => Some("/work/codex".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            moved_home("~/.claude/projects", env),
+            "/work/claude-config/projects"
+        );
+        assert_eq!(moved_home("~/.codex/sessions", env), "/work/codex/sessions");
+        // Other agents, and a name that only starts the same, stay where they were.
+        assert_eq!(moved_home("~/.gemini/tmp", env), "~/.gemini/tmp");
+        assert_eq!(moved_home("~/.codexes/x", env), "~/.codexes/x");
+        // Unset or empty, the usual folders.
+        assert_eq!(
+            moved_home("~/.claude/projects", |_| None),
+            "~/.claude/projects"
+        );
+        assert_eq!(
+            moved_home("~/.codex/sessions", |_| Some(" ".into())),
+            "~/.codex/sessions"
+        );
     }
 }
