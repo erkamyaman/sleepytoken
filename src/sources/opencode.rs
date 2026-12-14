@@ -190,7 +190,10 @@ fn open(db: &Path) -> rusqlite::Result<Connection> {
 
 fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
     let conn = open(db)?;
-    let tables: HashSet<String> = conn
+    // One read transaction for the table check and every read: OpenCode commits a revert between
+    // two queries, and a session is read from one snapshot of its messages.
+    let tx = conn.unchecked_transaction()?;
+    let tables: HashSet<String> = tx
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -199,13 +202,13 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
     let v1 = has(&["session", "message", "part"]);
     let mut turns = Vec::new();
     if v2 {
-        turns.extend(rows(&conn, V2_USERS, since)?);
+        turns.extend(rows(&tx, V2_USERS, since)?);
         let assistant = if tables.contains("session_part") {
             V2_ASSISTANT_PARTS
         } else {
             V2_ASSISTANT
         };
-        turns.extend(rows(&conn, assistant, since)?);
+        turns.extend(rows(&tx, assistant, since)?);
     }
     if v1 {
         // A session OpenCode 2 has moved to `session_v2` is read there only.
@@ -216,8 +219,9 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
         } else {
             V1_TURNS.to_string()
         };
-        turns.extend(rows(&conn, &sql, since)?);
+        turns.extend(rows(&tx, &sql, since)?);
     }
+    tx.commit()?;
     Ok(turns)
 }
 
