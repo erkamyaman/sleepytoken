@@ -423,10 +423,8 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
         source_parts.push(format!("repos: {}", found(&cfg.sources.repos)));
     }
     // These files sit outside the agent's session folders, so name the ones `ideas` will read.
-    if cfg.source_on("opencode")
-        && let Some(agent) = agents.iter().find(|a| a.name == "opencode")
-        // `sessions = []` turns the agent's sessions off, so no database is read either.
-        && !agent.sessions.is_empty()
+    if let Some(agent) = agents.iter().find(|a| a.name == "opencode")
+        && crate::sources::reads_sessions(cfg, agent)
         && let Some(dbs) = databases_line(&opencode::agent_databases(agent))
     {
         source_parts.push(dbs);
