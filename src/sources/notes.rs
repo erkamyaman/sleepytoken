@@ -6,7 +6,7 @@ use chrono::{DateTime, Local, TimeZone};
 use serde_json::Value;
 use walkdir::WalkDir;
 
-use super::{Item, lines_with_ideas, plain_lines_with_ideas};
+use super::{Item, bear_lines_with_ideas, lines_with_ideas, plain_lines_with_ideas};
 use crate::config::Config;
 use crate::util;
 
@@ -88,10 +88,26 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
+fn obsidian_templates_dir(vault: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(vault.join(".obsidian/templates.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let folder = parsed
+        .get("folder")?
+        .as_str()?
+        .trim()
+        .trim_matches(['/', '\\']);
+    if folder.is_empty() {
+        return None;
+    }
+    Some(vault.join(folder))
+}
+
 pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     let max_age = (cfg.days() * 8).max(60);
     let mut files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for dir in note_dirs(cfg) {
+        let mut skipped_templates: Vec<PathBuf> =
+            obsidian_templates_dir(&dir).into_iter().collect();
         for entry in WalkDir::new(&dir)
             .max_depth(6)
             .into_iter()
@@ -104,18 +120,31 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                 {
                     return false;
                 }
+                if e.file_type().is_dir()
+                    && skipped_templates
+                        .iter()
+                        .any(|tpl| e.path() == tpl || e.path().starts_with(tpl))
+                {
+                    return false;
+                }
+                let is_obsidian = e.path().join(".obsidian").is_dir();
                 let project = e.depth() > 0
                     && e.file_type().is_dir()
-                    && [
-                        "package.json",
-                        "Cargo.toml",
-                        "pyproject.toml",
-                        "go.mod",
-                        ".git",
-                    ]
-                    .iter()
-                    .any(|m| e.path().join(m).exists());
-                !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project
+                    && (["package.json", "Cargo.toml", "pyproject.toml", "go.mod"]
+                        .iter()
+                        .any(|m| e.path().join(m).exists())
+                        || (e.path().join(".git").exists() && !is_obsidian));
+                let keep =
+                    !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
+                if keep
+                    && e.depth() > 0
+                    && e.file_type().is_dir()
+                    && is_obsidian
+                    && let Some(tpl) = obsidian_templates_dir(e.path())
+                {
+                    skipped_templates.push(tpl);
+                }
+                keep
             })
             .flatten()
         {
@@ -183,6 +212,11 @@ pub fn bear() -> Option<(Vec<Item>, usize)> {
 /// Bear notes, as `sqlite3 -json` prints them, changed in the last 120 days: the same window as
 /// Apple Notes and what the README says (#95). Bear stores dates as seconds since 2001-01-01.
 fn parse_bear_rows(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, usize)> {
+    // `sqlite3 -json` prints nothing at all, not `[]`, when no row matches: Bear is there with
+    // no notes to read, which is 0 notes, not a missing source.
+    if raw.trim().is_empty() {
+        return Some((Vec::new(), 0));
+    }
     let rows: Vec<Value> = serde_json::from_str(raw).ok()?;
     let cutoff = now - chrono::Duration::days(120);
     let mut items = Vec::new();
@@ -199,7 +233,7 @@ fn parse_bear_rows(raw: &str, now: DateTime<Local>) -> Option<(Vec<Item>, usize)
             continue;
         }
         notes += 1;
-        items.extend(lines_with_ideas(
+        items.extend(bear_lines_with_ideas(
             body,
             "Bear",
             &format!("Bear: {title}"),
@@ -411,7 +445,9 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let graph = tmp.path().join("logseq");
         let internal = graph.join("logseq");
-        let page = graph.join("pages/ideas.md");
+        // Joined part by part: the location is compared as text, and on Windows a `/` inside a
+        // joined part stays a `/` while the reader's path has `\`.
+        let page = graph.join("pages").join("ideas.md");
         std::fs::create_dir_all(graph.join("pages")).unwrap();
         std::fs::create_dir_all(internal.join("bak/pages/ideas")).unwrap();
         std::fs::create_dir_all(internal.join("version-files/base/pages")).unwrap();
@@ -425,6 +461,70 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
         assert_eq!(items[0].location, format!("{}:1", util::tilde(&page)));
+    }
+
+    #[test]
+    fn git_synced_obsidian_vault_is_walked_while_code_repo_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Obsidian");
+        std::fs::create_dir_all(root.join("Work/.obsidian")).unwrap();
+        std::fs::create_dir_all(root.join("Personal/.obsidian")).unwrap();
+        std::fs::create_dir_all(root.join("Personal/.git")).unwrap();
+        std::fs::create_dir_all(root.join("code-proj/.git")).unwrap();
+
+        std::fs::write(
+            root.join("Work/todo.md"),
+            "- [ ] Write the release notes for the beta\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Personal/ideas.md"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("code-proj/README.md"),
+            "- [ ] Internal code project task that must be skipped\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(root.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (2, 2));
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("release notes")));
+        assert!(texts.iter().any(|t| t.contains("menu bar token meter")));
+        assert!(!texts.iter().any(|t| t.contains("code project task")));
+    }
+
+    #[test]
+    fn obsidian_templates_folder_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Templates")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/templates.json"),
+            r#"{"folder":"Templates"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Templates/Daily.md"),
+            "# {{date}}\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
     }
 
     #[test]
@@ -499,6 +599,17 @@ mod tests {
     }
 
     #[test]
+    fn parse_bear_rows_reads_no_output_as_no_notes() {
+        // What `sqlite3 -json` prints when every note is trashed or archived.
+        let (items, notes) = parse_bear_rows("", Local::now()).unwrap();
+        assert!(items.is_empty());
+        assert_eq!(notes, 0);
+        assert!(parse_bear_rows("\n", Local::now()).is_some());
+        // Output that is not JSON still means the read failed.
+        assert!(parse_bear_rows("Error: no such table: ZSFNOTE", Local::now()).is_none());
+    }
+
+    #[test]
     fn parse_bear_rows_skips_notes_older_than_four_months() {
         let now = Local.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap();
         let bear = |t: DateTime<Local>| (t.timestamp() - 978_307_200) as f64;
@@ -534,6 +645,22 @@ mod tests {
         );
         assert_eq!(items[0].source, "Bear");
         assert_eq!(items[0].location, "Bear: New ideas:1");
+    }
+
+    #[test]
+    fn bear_notes_keep_a_trailing_caret_word() {
+        // Bear has no Obsidian block IDs: `^ERROR` is literal text.
+        let now = Local.with_ymd_and_hms(2026, 12, 12, 12, 0, 0).unwrap();
+        let json = serde_json::json!([{
+            "t": "Log ideas",
+            "b": "- [ ] Match lines starting with ^ERROR",
+            "m": (now.timestamp() - 978_307_200) as f64
+        }])
+        .to_string();
+        let (items, notes) = parse_bear_rows(&json, now).unwrap();
+        assert_eq!(notes, 1);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["Match lines starting with ^ERROR"]);
     }
 
     #[test]
