@@ -27,7 +27,8 @@ const CLI_LIMIT: Duration = Duration::from_secs(15);
 const QUERY_LIMIT: Duration = Duration::from_secs(30);
 /// How long a query waits on a database OpenCode is writing to.
 const BUSY_WAIT: Duration = Duration::from_secs(5);
-/// The most rows read from one query, so a huge database cannot fill memory.
+/// The most turns kept from one query, so a huge database cannot fill memory. A turn the checks
+/// below drop, like a tool-only or empty message, does not count: long sessions are full of them.
 const MAX_ROWS: usize = 50_000;
 
 /// OpenCode's data folder: `$XDG_DATA_HOME/opencode`, or `~/.local/share/opencode` on every
@@ -202,13 +203,13 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
     let v1 = has(&["session", "message", "part"]);
     let mut turns = Vec::new();
     if v2 {
-        turns.extend(rows(&tx, V2_USERS, since)?);
+        turns.extend(rows(&tx, &format!("{V2_USERS}{NEWEST_FIRST}"), since)?);
         let assistant = if tables.contains("session_part") {
             V2_ASSISTANT_PARTS
         } else {
             V2_ASSISTANT
         };
-        turns.extend(rows(&tx, assistant, since)?);
+        turns.extend(rows(&tx, &format!("{assistant}{NEWEST_FIRST}"), since)?);
     }
     if v1 {
         // A session OpenCode 2 has moved to `session_v2` is read there only.
@@ -219,7 +220,7 @@ fn query(db: &Path, since: i64) -> Result<Vec<Turn>> {
         } else {
             V1_TURNS.to_string()
         };
-        turns.extend(rows(&tx, &sql, since)?);
+        turns.extend(rows(&tx, &format!("{sql}{NEWEST_FIRST_V1}"), since)?);
     }
     tx.commit()?;
     Ok(turns)
@@ -238,7 +239,10 @@ fn rows(conn: &Connection, sql: &str, since: i64) -> rusqlite::Result<Vec<Turn>>
         ))
     })?;
     let mut out = Vec::new();
-    for row in found.by_ref().take(MAX_ROWS) {
+    for row in found.by_ref() {
+        if out.len() >= MAX_ROWS {
+            break;
+        }
         let (session, directory, started, role, text, at) = row?;
         let (Some(session), Some(role), Some(text), Some(at)) = (session, role, text, at) else {
             continue;
@@ -293,11 +297,16 @@ macro_rules! v2_messages {
             " FROM session_message m JOIN session_v2 s ON s.id = m.session_id WHERE m.type = '",
             $type,
             "' AND m.time_created >= ?1 AND ",
-            started_by_user!(),
-            " ORDER BY s.time_created, s.id, m.seq"
+            started_by_user!()
         )
     };
 }
+
+/// Newest first, so the row budget keeps the newest turns of a database too large to read whole;
+/// `sessions` puts them back in order.
+const NEWEST_FIRST: &str = " ORDER BY s.time_created DESC, s.id DESC, m.seq DESC";
+const NEWEST_FIRST_V1: &str =
+    " ORDER BY s.time_created DESC, s.id DESC, m.time_created DESC, m.id DESC";
 
 /// What the user typed. Messages OpenCode adds itself have types of their own (`synthetic`,
 /// `system`, `compaction`), and tool output lives in assistant messages.
