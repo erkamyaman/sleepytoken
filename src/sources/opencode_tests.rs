@@ -456,6 +456,79 @@ fn skips_subagents_archived_forks_and_old_sessions() {
 }
 
 #[test]
+fn keeps_a_fork_prompt_that_shares_a_time_with_a_parent_message() {
+    let d = db(V2_SCHEMA);
+    let t = now_ms() - 3_600_000;
+    let session = |id, fork_of, created| V2Session {
+        id,
+        dir: "/home/me/app",
+        created,
+        parent: None,
+        fork_of,
+        archived: None,
+    };
+    d.v2_session(session("ses_main", None, t));
+    d.v2_message(
+        "m1",
+        "ses_main",
+        "user",
+        1,
+        t + 1,
+        &user("plan the export of the photo library"),
+    );
+    // The parent goes on after the fork.
+    d.v2_message(
+        "m2",
+        "ses_main",
+        "user",
+        2,
+        t + 20,
+        &user("the parent's own follow-up"),
+    );
+    d.v2_message(
+        "m3",
+        "ses_main",
+        "user",
+        3,
+        t + 30,
+        &user("the parent's next prompt"),
+    );
+    d.v2_session(session("ses_fork", Some("ses_main"), t + 10));
+    d.v2_message(
+        "f1",
+        "ses_fork",
+        "user",
+        1,
+        t + 1,
+        &user("plan the export of the photo library"),
+    );
+    // The fork's own prompt, in the same millisecond as a different parent message.
+    d.v2_message(
+        "f2",
+        "ses_fork",
+        "user",
+        2,
+        t + 30,
+        &user("export to csv instead"),
+    );
+
+    let found = read(&d.path, 21).unwrap();
+    let users: Vec<&String> = found.iter().flat_map(|(_, s)| &s.users).collect();
+    assert!(
+        users.contains(&&"export to csv instead".to_string()),
+        "the fork's own prompt is not a copy: {users:?}"
+    );
+    assert_eq!(
+        users
+            .iter()
+            .filter(|u| **u == "plan the export of the photo library")
+            .count(),
+        1,
+        "the copied prompt is still skipped"
+    );
+}
+
+#[test]
 fn reads_opencode_1_sessions() {
     let d = db(V1_SCHEMA);
     let t = now_ms() - 3_600_000;

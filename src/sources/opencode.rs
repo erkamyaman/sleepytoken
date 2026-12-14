@@ -317,12 +317,15 @@ macro_rules! v2_messages {
     };
 }
 
-/// A fork copies its parent's messages, times included, and names the parent in
-/// `fork_session_id`. A copy is not the fork's own work, whether or not the parent is read
-/// itself: a fork of an archived session keeps only what was added after the fork. The lookup
-/// uses OpenCode's `(session_id, time_created)` index on `session_message`.
+/// A fork copies its parent's messages, `seq`, type and times included, and names the parent in
+/// `fork_session_id`; its own messages come after the copies in `seq`. A copy is not the fork's
+/// own work, whether or not the parent is read itself: a fork of an archived session keeps only
+/// what was added after the fork. The parent goes on after the fork, so a time alone can match a
+/// message the fork never copied. The lookup uses OpenCode's `(session_id, time_created)` index
+/// on `session_message`.
 const NOT_A_FORK_COPY: &str = " AND NOT EXISTS (SELECT 1 FROM session_message pm \
-     WHERE pm.session_id = s.fork_session_id AND pm.time_created = m.time_created)";
+     WHERE pm.session_id = s.fork_session_id AND pm.time_created = m.time_created \
+     AND pm.seq = m.seq AND pm.type = m.type)";
 
 /// Newest first, so the row budget keeps the newest turns of a database too large to read whole;
 /// `sessions` puts them back in order.
