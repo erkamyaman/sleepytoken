@@ -145,9 +145,11 @@ pub fn redact(text: &str) -> String {
             .replace_all(&before, |c: &regex::Captures| {
                 let start = c.get(0).map_or(0, |m| m.start());
                 // `git@github.com` in `ssh://git@github.com/acme/web` is the user of a URL
-                // with no password, not an address.
+                // with no password, not an address. `git` is also the fixed SSH user of
+                // GitHub, GitLab and Bitbucket, so `git@github.com:acme/site.git` is a remote.
                 if scale.as_ref().is_some_and(|re| re.is_match(&c[0]))
                     || before[..start].ends_with("://")
+                    || c[0].starts_with("git@")
                 {
                     c[0].to_string()
                 } else {
@@ -509,6 +511,23 @@ mod tests {
             redact("Add Basic authentication to the admin page"),
             "Add Basic authentication to the admin page"
         );
+    }
+
+    #[test]
+    fn git_ssh_remotes_are_not_emails() {
+        for remote in [
+            "git@github.com:acme/site.git",
+            "git@gitlab.com:group/app.git",
+        ] {
+            let text = format!("Point the build box at {remote} instead of the old mirror");
+            assert_eq!(redact(&text), text, "{remote}");
+        }
+        for email in ["team@example.com", "a.b@example.com", "legit@example.com"] {
+            let out = redact(&format!(
+                "Mail the beta list at {email} about the new build"
+            ));
+            assert!(!out.contains(email), "{email} survived: {out}");
+        }
     }
 
     #[test]
