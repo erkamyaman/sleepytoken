@@ -150,27 +150,31 @@ pub fn base_score(item: &Item) -> f64 {
 pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
     // A task finished before block IDs were dropped may be remembered with
     // its ID, as in `Fix cache bug ^alpha-bravo-charlie-delta`, while the
-    // note now reads without it. Match against the remembered text both as
-    // saved and with a trailing block ID dropped, so it stays finished.
+    // note now reads without it. Match a Markdown candidate against the
+    // remembered text both as saved and with a trailing block ID dropped,
+    // so it stays finished. Other sources keep a trailing `^...` as literal
+    // text, so only the text as saved may hide their candidates: dropping
+    // the ID could leave a short prefix that matches an unrelated task.
     let done_sets: Vec<(String, HashSet<String>)> = done
         .iter()
-        .flat_map(|d| {
-            let trimmed = d.trim();
-            let normalized = crate::sources::without_block_id(trimmed);
-            let mut variants = vec![trimmed];
-            if normalized != trimmed {
-                variants.push(normalized);
-            }
-            variants
-        })
+        .map(|d| d.trim())
         .map(|d| (d.to_lowercase(), words(d)))
         .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
         .collect();
-    let already_done = |text: &str, set: &HashSet<String>| -> bool {
+    let normalized_done_sets: Vec<(String, HashSet<String>)> = done
+        .iter()
+        .map(|d| crate::sources::without_block_id(d.trim()))
+        .map(|d| (d.to_lowercase(), words(d)))
+        .filter(|(raw, set)| !raw.is_empty() && !set.is_empty())
+        .collect();
+    let already_done = |text: &str, set: &HashSet<String>, markdown: bool| -> bool {
         let lower = text.to_lowercase();
-        done_sets.iter().any(|(raw, dset)| {
-            similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
-        })
+        let matches = |sets: &[(String, HashSet<String>)]| {
+            sets.iter().any(|(raw, dset)| {
+                similar(set, dset) || (raw.len() >= 12 && lower.contains(raw.as_str()))
+            })
+        };
+        matches(&done_sets) || (markdown && matches(&normalized_done_sets))
     };
     let mut groups: Vec<(HashSet<String>, Candidate)> = Vec::new();
     for item in items {
@@ -179,7 +183,7 @@ pub fn rank(items: Vec<Item>, limit: usize, done: &[String]) -> Vec<Candidate> {
             continue;
         }
         let set = words(&text);
-        if already_done(&text, &set) {
+        if already_done(&text, &set, item.source == "markdown") {
             continue;
         }
         let base = base_score(&item);
@@ -394,5 +398,26 @@ mod tests {
         let ranked = rank(items, 10, &done);
         assert_eq!(ranked.len(), 1);
         assert!(ranked[0].text.contains("usage limits"));
+    }
+
+    #[test]
+    fn normalized_history_matching_is_markdown_only() {
+        // Dropping the remembered ID leaves `Match pattern`, which must not
+        // hide a Bear or plain-text task whose own `^...` is literal text.
+        // The same stripped prefix still hides the Markdown candidate.
+        let done = vec!["Match pattern ^alpha-bravo-charlie-delta".to_string()];
+        for source in ["Bear", "Apple Notes"] {
+            let items = vec![item(
+                "Match pattern ^echo-foxtrot-golf-hotel",
+                source,
+                3.0,
+                1,
+            )];
+            let ranked = rank(items, 10, &done);
+            assert_eq!(ranked.len(), 1, "{source}");
+            assert_eq!(ranked[0].text, "Match pattern ^echo-foxtrot-golf-hotel");
+        }
+        let items = vec![item("Match pattern", "markdown", 3.0, 1)];
+        assert!(rank(items, 10, &done).is_empty());
     }
 }

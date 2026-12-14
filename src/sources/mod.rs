@@ -366,13 +366,6 @@ fn ideas_in_lines(
                     .or_else(|| logseq_open_task(rest).filter(|t| t.trim().len() >= 8))
             })
             .map(str::trim);
-        let unchecked = unchecked_raw.map(|rest| {
-            if block_ids {
-                without_block_id(rest)
-            } else {
-                rest
-            }
-        });
         // `[-]` is a cancelled task (Obsidian): closed, like a checked box (#94). Logseq's `DONE`
         // and `CANCELED` blocks are closed the same way.
         let checked = item.is_some_and(|rest| {
@@ -394,41 +387,53 @@ fn ideas_in_lines(
         if weight < 1.0 {
             continue;
         }
+        // Collect the continuations before choosing which line to drop a
+        // block ID from: the ID sits at the end of the whole block, so a
+        // `^...` at the end of the first line is literal text when the
+        // block continues, as in `Check the regex ^ERROR` followed by
+        // `before matching log lines`.
+        // A comment left open on this line hides the lines after it.
+        let continues = if open_comment.is_some() { 0 } else { 2 };
+        fn continuation<'a>(raw: &'a str, depth: usize, comments: bool) -> Option<&'a str> {
+            let (next_depth, next) = blockquote(raw.trim());
+            (next_depth == depth
+                && !next.is_empty()
+                && !(depth > 0 && next.starts_with("[!"))
+                && !(comments && (next.contains("%%") || next.contains("<!--")))
+                && heading_text(next).is_none()
+                && after_list_marker(next).is_none()
+                && code_fence(next).is_none()
+                && !ideas::starts_like_idea(next))
+            .then_some(next)
+        }
+        let mut continuations = Vec::new();
+        for next in lines.iter().skip(i + 1).take(continues) {
+            let Some(next) = continuation(next, depth, comments) else {
+                break;
+            };
+            continuations.push(next);
+        }
+        // The capture limit is not the block end: when a further eligible
+        // continuation follows the captured ones, the last captured line is
+        // mid-block and its trailing `^...` is literal text.
+        let block_ends = continuations.len() < continues
+            || lines
+                .get(i + 1 + continuations.len())
+                .is_none_or(|next| continuation(next, depth, comments).is_none());
         let mut text = String::new();
         if !heading.is_empty() {
             text.push_str(&format!("(under \"{heading}\") "));
         }
-        text.push_str(unchecked.unwrap_or_else(|| {
-            if block_ids {
-                without_block_id(line)
-            } else {
-                line
-            }
-        }));
-        // A comment left open on this line hides the lines after it.
-        let continues = if open_comment.is_some() { 0 } else { 2 };
-        let mut continuations = Vec::new();
-        for next in lines.iter().skip(i + 1).take(continues) {
-            let (next_depth, next) = blockquote(next.trim());
-            if next_depth != depth
-                || next.is_empty()
-                || (depth > 0 && next.starts_with("[!"))
-                || (comments && (next.contains("%%") || next.contains("<!--")))
-                || heading_text(next).is_some()
-                || after_list_marker(next).is_some()
-                || code_fence(next).is_some()
-                || ideas::starts_like_idea(next)
-            {
-                break;
-            }
-            continuations.push(next);
-        }
+        let first = unchecked_raw.unwrap_or(line);
+        text.push_str(if block_ids && continuations.is_empty() {
+            without_block_id(first)
+        } else {
+            first
+        });
         let last = continuations.len().checked_sub(1);
         for (at, next) in continuations.iter().enumerate() {
             text.push(' ');
-            // A block ID sits at the end of the whole block, so only the
-            // final continuation line can carry one.
-            text.push_str(if block_ids && Some(at) == last {
+            text.push_str(if block_ids && block_ends && Some(at) == last {
                 without_block_id(next)
             } else {
                 next
@@ -530,6 +535,34 @@ mod tests {
                 "Build a weekly digest for the ^dashboard and the team",
             ]
         );
+
+        // A caret at the end of the first line is literal text when the
+        // block continues; a single-line task still drops its block ID.
+        let body = "- [ ] Check the regex ^ERROR\n  before matching log lines\n- [ ] Check the regex ^block-id\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Check the regex ^ERROR before matching log lines",
+                "Check the regex",
+            ]
+        );
+
+        // Hitting the two-line capture limit is not the block end: with a
+        // further eligible continuation after `match ^ERROR`, the caret is
+        // literal text. Without it, the block ends there and the ID drops.
+        let body = "- [ ] Build a weekly digest\n  process the input\n  match ^ERROR\n  before matching log lines\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            ["Build a weekly digest process the input match ^ERROR"]
+        );
+        let body = "- [ ] Build a weekly digest\n  process the input\n  match ^ERROR\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["Build a weekly digest process the input match"]);
 
         assert_eq!(after_list_marker("12. next"), Some("next"));
         assert_eq!(after_list_marker("---"), None);
