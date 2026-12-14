@@ -8,6 +8,7 @@ use chrono::NaiveTime;
 
 use crate::agents::{self, UsageKind};
 use crate::config::Config;
+use crate::sources::opencode;
 use crate::ui;
 use crate::util;
 
@@ -284,6 +285,14 @@ pub fn run_init(path: &Path, yes: bool, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The OpenCode databases `ideas` reads, for the `source` line of `config`.
+fn databases_line(dbs: &[PathBuf]) -> Option<String> {
+    (!dbs.is_empty()).then(|| {
+        let names: Vec<String> = dbs.iter().map(|db| util::tilde(db)).collect();
+        format!("opencode: {}", names.join(", "))
+    })
+}
+
 pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     let wake = cfg.wake.as_deref().unwrap_or("08:00");
     validate_wake(wake)?;
@@ -412,6 +421,13 @@ pub fn format_show(cfg: &Config, explicit: Option<&Path>) -> Result<String> {
     }
     if !cfg.sources.repos.is_empty() {
         source_parts.push(format!("repos: {}", found(&cfg.sources.repos)));
+    }
+    // These files sit outside the agent's session folders, so name the ones `ideas` will read.
+    if cfg.source_on("opencode")
+        && let Some(agent) = agents.iter().find(|a| a.name == "opencode")
+        && let Some(dbs) = databases_line(&opencode::agent_databases(agent))
+    {
+        source_parts.push(dbs);
     }
     if !source_parts.is_empty() {
         lines.push(format!(
@@ -711,6 +727,23 @@ skip = ["markdown", "my-agent", "claude"]
             "{out}"
         );
         assert_eq!(out.matches("(not found)").count(), 2, "{out}");
+    }
+
+    #[test]
+    fn format_show_names_the_opencode_databases_ideas_reads() {
+        assert_eq!(databases_line(&[]), None);
+        let one = PathBuf::from("/data/opencode.db");
+        assert_eq!(
+            databases_line(std::slice::from_ref(&one)).as_deref(),
+            Some("opencode: /data/opencode.db")
+        );
+        let two = [one, PathBuf::from("/data/opencode-beta.db")];
+        assert_eq!(
+            databases_line(&two).as_deref(),
+            Some("opencode: /data/opencode.db, /data/opencode-beta.db")
+        );
+        let skipped: Config = toml::from_str("[sources]\nskip = [\"opencode\"]\n").unwrap();
+        assert!(!format_show(&skipped, None).unwrap().contains("opencode:"));
     }
 
     #[test]
