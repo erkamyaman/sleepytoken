@@ -12,7 +12,7 @@ pub const COMMON_PATTERNS: &[&str] = &[
     r"(?i)resource_exhausted",
     r"(?i)too many requests",
     r"(?i)out of (?:credits|tokens|usage)",
-    r"(?i)(?:weekly|daily|monthly) limit",
+    r"(?i)(?:weekly|daily|monthly) limit exceeded",
     r"(?i)\b(?:(?:error|status|code|http)(?:\s+code)?\W{0,3}|http/[\d.]+\s+)429\b",
 ];
 
@@ -279,6 +279,12 @@ mod tests {
         assert!(!m.hit("all done", ExitStatus::Failed, 8));
         let reply = "Added a usage limit to each API key. Tests pass.";
         assert!(!m.hit(reply, ExitStatus::Ok, reply.len() as u64));
+        for reply in [
+            "Added a daily limit to password reset emails. Tests pass.",
+            "Lowered the monthly limit for free accounts to 50 exports. Tests pass.",
+        ] {
+            assert!(!m.hit(reply, ExitStatus::Ok, reply.len() as u64), "{reply}");
+        }
         let long = format!(
             "{}\nadded a rate limiter, fixed usage limit docs",
             "x".repeat(5000)
