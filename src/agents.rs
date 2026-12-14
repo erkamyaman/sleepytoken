@@ -121,7 +121,7 @@ const BUILTINS: &[Builtin] = &[
     },
     Builtin {
         name: "grok",
-        command: &["grok", "--prompt", "{prompt}"],
+        command: &["grok", "-p", "{prompt}"],
         limits: &[],
         sessions: &[("~/.grok", &["json", "jsonl"], None)],
         usage: UsageKind::None,
@@ -386,7 +386,10 @@ command = ["/bin/echo"]
         assert!(argv.contains(&"accept-edits".to_string()));
         assert!(argv.contains(&"--sandbox".to_string()));
         assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
-        assert!(agents.iter().any(|a| a.name == "grok"));
+        let mut grok = agents.iter().find(|a| a.name == "grok").unwrap().clone();
+        grok.path = None;
+        let prompt = "two words\nnext line";
+        assert_eq!(grok.argv(prompt), ["grok", "-p", prompt]);
     }
 
     #[test]
