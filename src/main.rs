@@ -169,6 +169,29 @@ fn latest_night(cfg: &config::Config, given: Option<PathBuf>) -> Result<PathBuf>
     nights.pop().context("no night has run yet")
 }
 
+fn pin_text(text: Vec<String>) -> Result<String> {
+    let text = text.join(" ");
+    if text.trim().is_empty() {
+        bail!("nothing to pin");
+    }
+    if let Some(folder) = text.trim().strip_prefix("continue ") {
+        let dir = util::expand(folder.trim());
+        if !dir.join("TASK.md").is_file() {
+            bail!(
+                "no task to continue at {} (it has no TASK.md)",
+                dir.display()
+            );
+        }
+        if dir.is_relative() {
+            return Ok(format!(
+                "continue {}",
+                std::env::current_dir()?.join(dir).display()
+            ));
+        }
+    }
+    Ok(text)
+}
+
 fn real_main(cli: Cli) -> Result<()> {
     if let Cmd::Init { yes, force } = cli.command {
         let path = init::default_config_path(cli.config.as_deref());
@@ -328,19 +351,7 @@ fn real_main(cli: Cli) -> Result<()> {
             Ok(())
         }
         Cmd::Pin { text } => {
-            let text = text.join(" ");
-            if text.trim().is_empty() {
-                bail!("nothing to pin");
-            }
-            if let Some(folder) = text.trim().strip_prefix("continue ") {
-                let dir = util::expand(folder.trim());
-                if !dir.join("TASK.md").is_file() {
-                    bail!(
-                        "no task to continue at {} (it has no TASK.md)",
-                        dir.display()
-                    );
-                }
-            }
+            let text = pin_text(text)?;
             let path = night::queue_path();
             std::fs::create_dir_all(path.parent().unwrap_or(&util::state_dir()))?;
             let mut f = std::fs::OpenOptions::new()
