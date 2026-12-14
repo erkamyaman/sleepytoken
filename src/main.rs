@@ -183,10 +183,12 @@ fn pin_text(text: Vec<String>) -> Result<String> {
             );
         }
         if dir.is_relative() {
-            return Ok(format!(
-                "continue {}",
-                std::env::current_dir()?.join(dir).display()
-            ));
+            let dir = std::env::current_dir()?.join(dir);
+            let folder = dir.to_str().context("task path is not valid UTF-8")?;
+            if folder.contains(['\n', '\r']) {
+                bail!("task path contains a line break");
+            }
+            return Ok(format!("continue {folder}"));
         }
     }
     Ok(text)
