@@ -154,12 +154,8 @@ pub fn todos(repos: &[PathBuf], days: u32) -> Vec<Item> {
             {
                 continue;
             }
-            let text = text.trim();
-            let words = text
-                .trim_start_matches(['/', '#', '*', '-', ' ', '<', '!'])
-                .split_whitespace()
-                .count();
-            if words < 5 {
+            let text = todo_text(text);
+            if text.split_whitespace().count() < 5 {
                 continue;
             }
             items.push(Item {
@@ -175,6 +171,21 @@ pub fn todos(repos: &[PathBuf], days: u32) -> Vec<Item> {
         }
     }
     items
+}
+
+/// The comment from its `TODO` or `FIXME` on: code before it and a closing
+/// `*/` or `-->` are not part of the idea.
+fn todo_text(line: &str) -> &str {
+    let start = ["TODO:", "TODO(", "FIXME:", "FIXME("]
+        .iter()
+        .filter_map(|mark| line.find(mark))
+        .min()
+        .unwrap_or(0);
+    let text = line[start..].trim();
+    text.strip_suffix("*/")
+        .or_else(|| text.strip_suffix("-->"))
+        .unwrap_or(text)
+        .trim_end()
 }
 
 pub fn aider(repos: &[PathBuf], days: u32) -> (Vec<Item>, usize) {
@@ -383,6 +394,71 @@ mod tests {
         assert!(
             found.iter().any(|i| i.location.ends_with("main.rs:1")),
             "expected main.rs TODO past 15 short TODOs in {found:?}"
+        );
+    }
+
+    #[test]
+    fn todos_drop_code_before_the_comment_and_its_closing_mark() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        git(&repo, &["init"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        std::fs::write(
+            repo.join("main.rs"),
+            "let delay = retry_delay(attempt, base_ms); // TODO: cap\n",
+        )
+        .unwrap();
+        std::fs::write(repo.join("site.css"), "/* TODO: drop old grid */\n").unwrap();
+        std::fs::write(
+            repo.join("upload.rs"),
+            "upload(file); // TODO: retry the upload when the network comes back\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        let found = todos(std::slice::from_ref(&repo), 7);
+        assert_eq!(
+            found.len(),
+            1,
+            "expected only the upload.rs TODO in {found:?}"
+        );
+        assert!(found[0].location.ends_with("upload.rs:1"), "{found:?}");
+        assert_eq!(
+            found[0].text,
+            "TODO: retry the upload when the network comes back"
+        );
+    }
+
+    #[test]
+    fn todo_text_starts_at_the_marker_and_drops_a_closing_mark() {
+        assert_eq!(
+            todo_text("x = 1; # FIXME(me): handle the empty list here"),
+            "FIXME(me): handle the empty list here"
+        );
+        assert_eq!(
+            todo_text("/* TODO: move the grid to the new layout */"),
+            "TODO: move the grid to the new layout"
+        );
+        assert_eq!(
+            todo_text("<!-- TODO: link the pricing page from here -->"),
+            "TODO: link the pricing page from here"
         );
     }
 }
