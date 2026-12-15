@@ -110,11 +110,17 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             obsidian_templates_dir(&dir).into_iter().collect();
         // Within one folder, a subfolder reached through several links (or a link back up
         // the tree) is walked once, as in the Org source. Each configured folder keeps its
-        // own depth allowance.
-        let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        // own depth allowance. Remember the shallowest depth each folder was walked at: a
+        // folder first reached near the depth limit had its contents truncated, so a later,
+        // shallower route to it must be walked again or notes below it are lost.
+        let mut visited: std::collections::HashMap<PathBuf, usize> =
+            std::collections::HashMap::new();
         for entry in WalkDir::new(&dir)
             .max_depth(6)
             .follow_links(true)
+            // Sorted, so which route reaches a folder first (and which spelling of a
+            // linked note is kept) does not depend on filesystem entry order.
+            .sort_by_file_name()
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
@@ -141,12 +147,15 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                         || (e.path().join(".git").exists() && !is_obsidian));
                 let keep =
                     !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
-                if keep
-                    && e.file_type().is_dir()
-                    && !visited
-                        .insert(std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path().into()))
-                {
-                    return false;
+                if keep && e.file_type().is_dir() {
+                    let real = std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path().into());
+                    // Skip only if an earlier walk had at least as much depth left; a
+                    // shallower route re-walks (files are de-duplicated below). Each
+                    // re-walk is strictly shallower, so link cycles still terminate.
+                    if visited.get(&real).is_some_and(|&depth| depth <= e.depth()) {
+                        return false;
+                    }
+                    visited.insert(real, e.depth());
                 }
                 if keep
                     && e.depth() > 0
@@ -494,6 +503,36 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn folder_first_reached_at_the_depth_limit_is_rewalked_via_a_shallow_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let shared = tmp.path().join("shared-notes");
+        std::fs::create_dir_all(shared.join("sub")).unwrap();
+        std::fs::write(
+            shared.join("sub/ideas.md"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        // The deep route puts the shared folder at depth 6, where the walk stops, so its
+        // subfolder is never entered from there. Named to sort before the shallow link
+        // below, so it is the route taken first.
+        let deep = notes.join("a/b/c/d/e");
+        std::fs::create_dir_all(&deep).unwrap();
+        if !link_dir(&shared, &deep.join("deep-link")) {
+            return;
+        }
+        link_dir(&shared, &notes.join("z-shared"));
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("menu bar token meter"));
     }
 
     #[test]
