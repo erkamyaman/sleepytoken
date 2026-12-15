@@ -545,6 +545,7 @@ fn ideas_in_lines(
         // dropped, like a checked box.
         let struck = item.is_some_and(|rest| {
             let text = rest.strip_prefix("[ ]").unwrap_or(rest).trim();
+            let text = logseq_open_task(text).unwrap_or(text);
             text.len() > 4
                 && text.starts_with("~~")
                 && text.ends_with("~~")
@@ -699,7 +700,7 @@ mod tests {
 
         // A list item struck through whole was crossed out, like a checked box. One with only
         // some words struck is still open.
-        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n";
+        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n- STARTED ~~Build a weekly digest of finished tasks~~\n- WAIT ~~Get the signed contract back~~\n- IN-PROGRESS ~~Add a weekly digest~~\n";
         let items = lines_with_ideas(body, "markdown", "ideas.md", Local::now(), None);
         let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(
