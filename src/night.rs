@@ -315,6 +315,34 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     );
 
     let Some(night) = night else {
+        let mut first: Vec<(&str, String)> = Vec::new();
+        if let Some(prompt) = opts
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            first.push(("prompt", prompt.to_string()));
+        }
+        let queued = std::fs::read_to_string(queue_path()).unwrap_or_default();
+        for pin in tasks::queue_items(&queued) {
+            if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
+                continue;
+            }
+            first.push(("pinned", pin));
+        }
+        if !first.is_empty() {
+            println!();
+            println!("{}", ui::bold("Runs first (your prompt and pins):"));
+            for (i, (kind, text)) in first.iter().enumerate() {
+                println!(
+                    "  {} {} {}",
+                    ui::moon(&format!("{:>2}.", i + 1)),
+                    util::cut(text, 90),
+                    ui::dim(&format!("· {kind}"))
+                );
+            }
+        }
         println!();
         println!(
             "{}",
