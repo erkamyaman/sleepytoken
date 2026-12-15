@@ -108,8 +108,13 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     for dir in note_dirs(cfg) {
         let mut skipped_templates: Vec<PathBuf> =
             obsidian_templates_dir(&dir).into_iter().collect();
+        // Within one folder, a subfolder reached through several links (or a link back up
+        // the tree) is walked once, as in the Org source. Each configured folder keeps its
+        // own depth allowance.
+        let mut visited: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
         for entry in WalkDir::new(&dir)
             .max_depth(6)
+            .follow_links(true)
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
@@ -136,6 +141,13 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                         || (e.path().join(".git").exists() && !is_obsidian));
                 let keep =
                     !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
+                if keep
+                    && e.file_type().is_dir()
+                    && !visited
+                        .insert(std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path().into()))
+                {
+                    return false;
+                }
                 if keep
                     && e.depth() > 0
                     && e.file_type().is_dir()
@@ -172,7 +184,9 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
         }
     }
     files.sort();
-    files.dedup_by(|a, b| a.0 == b.0);
+    // The same file reached through a link (or under two configured folders) is read once.
+    let mut seen = std::collections::HashSet::new();
+    files.retain(|(p, _)| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
     let mut items = Vec::new();
     for (path, repo) in &files {
         let Some(body) = util::read_text(path, 2 * 1024 * 1024) else {
@@ -438,6 +452,48 @@ mod tests {
         assert_eq!(note_dirs(&cfg).len(), 1);
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
+    }
+
+    #[test]
+    fn linked_subfolder_is_read_once_and_a_link_back_up_does_not_loop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let work = tmp.path().join("work-notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            notes.join("todo.md"),
+            "- [ ] Write the release notes for the beta\n",
+        )
+        .unwrap();
+        std::fs::write(
+            work.join("ideas.md"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        if !link_dir(&work, &notes.join("work")) {
+            return;
+        }
+        // The same folder under a second name, and a link back up to the notes folder:
+        // neither may make a note be read twice (or the walk loop).
+        link_dir(&work, &notes.join("work-again"));
+        link_dir(&notes, &notes.join("up"));
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (2, 2));
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("release notes")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|t| t.contains("menu bar token meter"))
+                .count(),
+            1
+        );
     }
 
     #[test]
