@@ -541,6 +541,20 @@ pub fn take_queue() -> Vec<String> {
     items
 }
 
+/// Puts `items` back at the top of the queue, ahead of anything pinned since
+/// they were taken.
+pub fn restore_queue(items: &[String]) {
+    if items.is_empty() {
+        return;
+    }
+    let path = queue_path();
+    let mut text: String = items.iter().map(|i| format!("- {i}\n")).collect();
+    text.push_str(&std::fs::read_to_string(&path).unwrap_or_default());
+    if let Err(err) = std::fs::write(&path, text) {
+        crate::ui::fail(&format!("failed to restore {}: {err}", path.display()));
+    }
+}
+
 fn git_dir(worktree: &Path) -> Option<PathBuf> {
     let out = util::run_capture(
         Command::new("git")
