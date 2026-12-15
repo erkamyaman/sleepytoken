@@ -284,7 +284,7 @@ fn without_priority(task: &str) -> &str {
 /// `text` without the dates, priority and recurrence of an Obsidian Tasks task: `📅` due, `⏳`
 /// scheduled, `🛫` start and `➕` created, each with a `YYYY-MM-DD` date, `🔺 ⏫ 🔼 🔽 ⏬` for
 /// priority, and `🔁` with a recognisable recurrence rule after it (`every week on Friday`,
-/// `every month when done`). They are metadata the plugin keeps at the end of the line, not part
+/// `every month when done`, `every Monday`). They are metadata the plugin keeps at the end of the line, not part
 /// of the idea, and they change each time the task is rescheduled. Any other emoji, a sign with
 /// no date after it, and a `🔁` with no recognisable rule after it (as in `Add a 🔁 repeat
 /// button`) stay, as does whatever follows a rule: another sign, a tag, or plain text.
@@ -309,7 +309,7 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
     }
     /// The end of the recurrence rule at the start of `rest` (the text after `🔁`), or `None`
     /// when what follows is not a rule. A rule is `every`, an optional count, a unit (`day`,
-    /// `weeks`, `weekday`, …), an optional `on …` clause (weekdays, `the last Friday`,
+    /// `weeks`, `weekday`, a weekday or month name, …), an optional `on …` clause (weekdays, `the last Friday`,
     /// `January 15th`, …) and an optional `when done`. Only those words are consumed, so the
     /// rule stops before any other sign, tag or text, which stays.
     fn recurrence_end(rest: &str) -> Option<usize> {
@@ -407,17 +407,27 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         if rest[word.0..word.1].bytes().all(|b| b.is_ascii_digit()) || is(rest, word, &["other"]) {
             word = next_word(rest, word.1)?;
         }
-        if !is(
-            rest,
-            word,
-            &[
-                "day", "days", "week", "weeks", "month", "months", "year", "years", "weekday",
-                "weekdays", "weekend", "weekends",
-            ],
-        ) {
+        // A weekday or month name is a unit too: `every Monday`, `every January`.
+        let named_unit = is(rest, word, &WEEKDAYS) || is(rest, word, &MONTHS);
+        if !named_unit
+            && !is(
+                rest,
+                word,
+                &[
+                    "day", "days", "week", "weeks", "month", "months", "year", "years", "weekday",
+                    "weekdays", "weekend", "weekends",
+                ],
+            )
+        {
             return None;
         }
         let mut end = word.1;
+        // `every January 15th`: the day belongs to the rule, as in `on January 15th`.
+        if is(rest, word, &MONTHS)
+            && let Some(day) = next_word(rest, end).filter(|day| ordinal(rest, *day))
+        {
+            end = day.1;
+        }
         // An optional `on …` clause, consumed only when it parses as one.
         if let Some(on) = next_word(rest, end).filter(|word| is(rest, *word, &["on"]))
             && let Some(first) = next_word(rest, on.1)
@@ -1221,6 +1231,19 @@ mod tests {
         assert_eq!(
             without_task_signs("Pay the rent 🔁 every month on the last Friday"),
             "Pay the rent"
+        );
+        // A weekday or month name as the unit is a rule too.
+        assert_eq!(
+            without_task_signs("Write the weekly changelog 🔁 every Monday 📅 2026-12-18"),
+            "Write the weekly changelog"
+        );
+        assert_eq!(
+            without_task_signs("Renew the domain 🔁 every January when done"),
+            "Renew the domain"
+        );
+        assert_eq!(
+            without_task_signs("File the annual report 🔁 every January 15th #admin"),
+            "File the annual report #admin"
         );
         // Whatever follows a rule stays: an unhandled sign, a tag, or plain text.
         assert_eq!(
