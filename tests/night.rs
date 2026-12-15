@@ -316,6 +316,62 @@ fn dry_run_starts_no_agent() {
 }
 
 #[test]
+fn dry_run_shows_prompt_and_pins_without_emptying_queue() {
+    let (_tmp, root, config) = setup();
+    let pin = sleepytoken(&root, &config)
+        .args(["pin", "write a haiku about tokens"])
+        .output()
+        .unwrap();
+    assert!(pin.status.success());
+
+    let out_dir = root.join("nights");
+    let out = sleepytoken(&root, &config)
+        .args([
+            "run",
+            "add a dark mode toggle",
+            "--dry-run",
+            "--for",
+            "1h",
+            "--agents",
+            "sleepy",
+            "--out",
+        ])
+        .arg(&out_dir)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let runs_first_pos = stdout
+        .find("Runs first")
+        .unwrap_or_else(|| panic!("expected Runs first heading:\n{stdout}"));
+    let prompt_pos = stdout
+        .find("add a dark mode toggle")
+        .unwrap_or_else(|| panic!("expected prompt in stdout:\n{stdout}"));
+    let pin_pos = stdout
+        .find("write a haiku about tokens")
+        .unwrap_or_else(|| panic!("expected pinned task in stdout:\n{stdout}"));
+    let ideas_pos = stdout
+        .find("Top ideas tonight")
+        .unwrap_or_else(|| panic!("expected Top ideas tonight heading:\n{stdout}"));
+    assert!(
+        runs_first_pos < prompt_pos && prompt_pos < pin_pos && pin_pos < ideas_pos,
+        "{stdout}"
+    );
+
+    let status = sleepytoken(&root, &config)
+        .args(["status", "--json"])
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    let json: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(json["pinned"], 1, "{json}");
+}
+
+#[test]
 fn zero_max_tasks_fails_before_anything_starts() {
     let (_tmp, root, config) = setup();
     let out_dir = root.join("nights");
