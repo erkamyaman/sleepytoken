@@ -419,7 +419,16 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
             item_indent = Some(indent(raw));
             continue;
         }
-        if line.starts_with("#+") || line.starts_with("# ") || is_planning(line) {
+        // Org comments (`#`, `# …`, `#+…`) and fixed-width lines (`:`, `: …`) are
+        // not task text. Drawer lines such as `:END:` and tag-like lines such as
+        // `:label:extra:` start with neither, so they are handled as before.
+        if line == "#"
+            || line.starts_with("#+")
+            || line.starts_with("# ")
+            || line == ":"
+            || line.starts_with(": ")
+            || is_planning(line)
+        {
             continue;
         }
         let text = strip_stamps(line);
@@ -988,6 +997,15 @@ Some notes text here that is long enough to be a note snippet.
                 "TODO: CI Add a pipeline that builds the release for each architecture.",
                 "TODO: Read the audit report and phase [2] spec",
             ]
+        );
+    }
+
+    #[test]
+    fn bare_comment_and_fixed_width_lines_are_skipped() {
+        let body = "* TODO Answer the mail from the bank about the card\n#\n# check the old thread first\n: curl -s https://example.com/api/v1/status\n:\n";
+        assert_eq!(
+            texts(body),
+            ["TODO: Answer the mail from the bank about the card"]
         );
     }
 
