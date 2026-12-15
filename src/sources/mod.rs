@@ -257,10 +257,24 @@ fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW` or
-/// `WAITING`, the markers Logseq gives a task until it is `DONE` or `CANCELED`.
+/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW`,
+/// `WAITING`, `WAIT`, `STARTED` or `IN-PROGRESS`, the markers Logseq gives a task until it is
+/// `DONE` or `CANCELED`.
 fn logseq_open_task(rest: &str) -> Option<&str> {
-    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"]).map(without_priority)
+    logseq_marker(
+        rest,
+        &[
+            "TODO",
+            "DOING",
+            "LATER",
+            "NOW",
+            "WAITING",
+            "WAIT",
+            "STARTED",
+            "IN-PROGRESS",
+        ],
+    )
+    .map(without_priority)
 }
 
 /// `task` without a Logseq priority like `[#A]` right at its start. Logseq writes it after the
@@ -805,7 +819,7 @@ mod tests {
 
     #[test]
     fn logseq_task_markers_are_open_and_closed_tasks() {
-        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
+        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- WAIT Get the signed contract back from the client\n- STARTED Port the notes parser to Rust\n- IN-PROGRESS Add a weekly digest of finished tasks\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
         let items = lines_with_ideas(
             body,
             "markdown",
@@ -822,6 +836,9 @@ mod tests {
                 "Record the demo video",
                 "Port the parser to Rust",
                 "Hear back about the API access",
+                "Get the signed contract back from the client",
+                "Port the notes parser to Rust",
+                "Add a weekly digest of finished tasks",
                 "TODO: plain marker line stays an idea line",
             ]
         );
