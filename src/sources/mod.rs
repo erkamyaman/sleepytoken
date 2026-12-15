@@ -281,13 +281,16 @@ fn without_priority(task: &str) -> &str {
     task
 }
 
-/// `text` without the dates and priority of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
-/// start and `➕` created, each with a `YYYY-MM-DD` date, and `🔺 ⏫ 🔼 🔽 ⏬` for priority. They are
-/// metadata the plugin keeps at the end of the line, not part of the idea, and they change each
-/// time the task is rescheduled. Any other emoji, and a sign with no date after it, stay.
+/// `text` without the dates, priority and recurrence of an Obsidian Tasks task: `📅` due, `⏳`
+/// scheduled, `🛫` start and `➕` created, each with a `YYYY-MM-DD` date, `🔺 ⏫ 🔼 🔽 ⏬` for
+/// priority, and `🔁` with the rule after it, up to the next sign here or the end of the line.
+/// They are metadata the plugin keeps at the end of the line, not part of the idea, and they
+/// change each time the task is rescheduled. Any other emoji, and a sign with no date after it,
+/// stay.
 fn without_task_signs(text: &str) -> Cow<'_, str> {
     const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
     const PRIORITY_SIGNS: [char; 5] = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+    const RECURRENCE_SIGN: char = '🔁';
     // Emoji may carry a variation selector right after them.
     fn after_sign(rest: &str) -> &str {
         rest.strip_prefix('\u{fe0f}').unwrap_or(rest)
@@ -303,7 +306,9 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         });
         (shaped && !rest[10..].starts_with(|c: char| c.is_ascii_digit())).then_some(10)
     }
-    if !text.contains(|c| DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c)) {
+    if !text.contains(|c| {
+        DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c) || c == RECURRENCE_SIGN
+    }) {
         return Cow::Borrowed(text);
     }
     let mut kept = String::with_capacity(text.len());
@@ -313,6 +318,16 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         let after = &rest[c.len_utf8()..];
         let dropped = if PRIORITY_SIGNS.contains(&c) {
             Some(after_sign(after))
+        } else if c == RECURRENCE_SIGN {
+            // The rule runs to the next known sign or the end of the line.
+            let rule = after_sign(after);
+            let end = rule
+                .char_indices()
+                .find(|(_, c)| {
+                    DATE_SIGNS.contains(c) || PRIORITY_SIGNS.contains(c) || *c == RECURRENCE_SIGN
+                })
+                .map_or(rule.len(), |(i, _)| i);
+            Some(&rule[end..])
         } else if DATE_SIGNS.contains(&c) {
             let spaced = after_sign(after).trim_start_matches([' ', '\t']);
             date_len(spaced).map(|n| &spaced[n..])
@@ -1007,6 +1022,15 @@ mod tests {
         assert_eq!(
             without_task_signs("Write 📅\u{fe0f} 2026-12-18 notes ⏳ 2026-12-20"),
             "Write notes"
+        );
+        // A recurrence rule goes up to the next sign, or to the end of the line.
+        assert_eq!(
+            without_task_signs("Write the weekly changelog 🔁 every week on Friday 📅 2026-12-18"),
+            "Write the weekly changelog"
+        );
+        assert_eq!(
+            without_task_signs("Back up the photo library 🔁 every month when done"),
+            "Back up the photo library"
         );
         // A date sign with no date after it, or a date with extra digits, stays.
         assert_eq!(without_task_signs("Write 📅 soon"), "Write 📅 soon");
