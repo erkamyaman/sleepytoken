@@ -79,7 +79,7 @@ pub fn redact(text: &str) -> String {
     static R: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = R.get_or_init(|| {
         [
-            r"sk-[A-Za-z0-9_\-]{16,}",
+            r"\bsk-[A-Za-z0-9_\-]{16,}",
             r"(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}",
             r"xox[abprs]-[A-Za-z0-9\-]{10,}",
             // AWS access keys: long-term (AKIA) and temporary STS (ASIA).
@@ -469,6 +469,8 @@ mod tests {
             "Refactor src/components/dashboard/RevenueChartWidget.tsx to hooks",
             "rename docs/this-is-a-very-long-kebab-case-file-name.md",
             "split handle_incoming_webhook_delivery_and_retry_queue into two",
+            "Add a risk-assessment-checklist page to the onboarding docs",
+            "Book the desk-reservation-system demo with the office team",
         ] {
             assert_eq!(redact(text), text);
         }
