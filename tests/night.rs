@@ -277,6 +277,35 @@ fn an_empty_night_has_a_readable_report() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(stdout.contains("nothing to work on tonight"), "{stdout}");
+    assert!(!stdout.contains("good morning"), "{stdout}");
+    assert!(!stdout.contains("read 0 sources ()"), "{stdout}");
+    assert!(
+        stdout.contains("read 0 sources · 0 snippets → 0 ideas"),
+        "{stdout}"
+    );
+
+    let night = std::fs::read_dir(&out_dir)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let replay = sleepytoken(&root, &config)
+        .args(["replay", "--seconds", "1"])
+        .arg(&night)
+        .output()
+        .unwrap();
+    let replay_stdout = String::from_utf8_lossy(&replay.stdout);
+    assert!(replay.status.success(), "{replay_stdout}");
+    assert!(
+        replay_stdout.contains("nothing to work on tonight"),
+        "{replay_stdout}"
+    );
+    assert!(!replay_stdout.contains("good morning"), "{replay_stdout}");
+    assert!(
+        !replay_stdout.contains("read 0 sources ()"),
+        "{replay_stdout}"
+    );
 
     let report = sleepytoken(&root, &config).arg("report").output().unwrap();
     let text = String::from_utf8_lossy(&report.stdout);

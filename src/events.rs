@@ -138,6 +138,10 @@ pub fn show(e: &Event) {
             safe_println!();
             safe_println!("{} {}", ui::moon("☀ good morning"), e.msg);
         }
+        "empty" => {
+            safe_println!();
+            safe_println!("{} {}", ui::moon("☾"), e.msg);
+        }
         _ => safe_println!("{at} {}", e.msg),
     }
 }
