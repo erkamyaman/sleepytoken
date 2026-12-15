@@ -610,7 +610,7 @@ fn ideas_in_lines(
             if next_depth != depth
                 || next.is_empty()
                 || (depth > 0 && next.starts_with("[!"))
-                || (comments && (next.contains("%%") || next.contains("<!--")))
+                || (comments && comment_opener(next).is_some())
                 || heading_text(next).is_some()
                 || thematic_break(next)
                 || after_list_marker(next).is_some()
@@ -844,6 +844,20 @@ mod tests {
                 "Write the release notes for the beta",
                 "Keep \\\\`code` visible",
                 "Build a tiny menu bar token meter",
+            ]
+        );
+
+        // The same holds on a task's continuation line: a marker inside inline code there
+        // does not drop the continuation, while a real comment still ends it.
+        let body = "- [ ] Document the comment syntax in the guide\nExplain `%%` syntax in detail\n- [ ] Strip the HTML comments from the export\nExplain `<!--` syntax in detail\n- [ ] Write the release notes for the beta\n%% a real comment %%\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Document the comment syntax in the guide Explain `%%` syntax in detail",
+                "Strip the HTML comments from the export Explain `<!--` syntax in detail",
+                "Write the release notes for the beta",
             ]
         );
     }
