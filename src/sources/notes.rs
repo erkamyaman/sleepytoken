@@ -187,9 +187,26 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
         }
     }
     files.sort();
-    // A file listed by name and also found in a listed folder is read once.
-    let mut seen = std::collections::HashSet::new();
-    files.retain(|(p, _)| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    // A file listed by name and also found in a listed folder is read once. When one of the
+    // entries carries its repo, the surviving entry keeps it, so the file's tasks keep their
+    // repo whichever spelling was found first.
+    let mut seen: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    let mut deduped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for (path, repo) in files {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        match seen.get(&key) {
+            Some(&at) => {
+                if deduped[at].1.is_none() {
+                    deduped[at].1 = repo;
+                }
+            }
+            None => {
+                seen.insert(key, deduped.len());
+                deduped.push((path, repo));
+            }
+        }
+    }
+    let files = deduped;
     let mut items = Vec::new();
     for (path, repo) in &files {
         let Some(body) = util::read_text(path, 2 * 1024 * 1024) else {
@@ -600,6 +617,12 @@ mod tests {
         assert_eq!((items.len(), files), (1, 1));
         assert!(items[0].text.contains("release notes"));
         assert_eq!(items[0].location, format!("{}:1", util::tilde(&todo)));
+
+        // Listed by name and also found in its repo, the file is still read once, and its
+        // tasks keep the repo.
+        let (items, files) = markdown(&cfg, std::slice::from_ref(&plans));
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].repo.as_deref(), Some(plans.as_path()));
     }
 
     #[test]
