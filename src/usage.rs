@@ -538,14 +538,28 @@ pub fn usage_line(agent: &crate::agents::Agent, usage: &Usage) -> String {
                 }
                 line
             }
-            None => format!(
-                "{} {}",
-                crate::ui::dim("············"),
-                crate::ui::dim(&format!(
-                    "no usage report · runs until {} says stop",
-                    agent.name
-                ))
-            ),
+            None => match usage.weekly_left_percent {
+                Some(w) => {
+                    let mut line =
+                        format!("{} {:>3.0}% left this week", crate::ui::bar(Some(w), 12), w);
+                    if let Some(r) = usage.resets_at {
+                        let wait = crate::schedule::format_span(r - now);
+                        line.push_str(&crate::ui::dim(&format!(
+                            " · resets {} (in {wait})",
+                            reset_clock(r, now)
+                        )));
+                    }
+                    line
+                }
+                None => format!(
+                    "{} {}",
+                    crate::ui::dim("············"),
+                    crate::ui::dim(&format!(
+                        "no usage report · runs until {} says stop",
+                        agent.name
+                    ))
+                ),
+            },
         }
     };
     if let Some(reserve) = agent.reserve_percent.filter(|r| *r > 0.0) {
@@ -618,6 +632,27 @@ mod tests {
 
         let now = Local::now();
         assert_eq!(reset_clock(now, now), now.format("%H:%M").to_string());
+    }
+
+    #[test]
+    fn usage_line_shows_weekly_bar_when_primary_is_missing() {
+        let agent = Agent {
+            name: "codex".into(),
+            path: None,
+            command: vec![],
+            usage: UsageKind::Codex,
+            limit_patterns: vec![],
+            sessions: vec![],
+            reserve_percent: None,
+            daily_requests: None,
+        };
+        let weekly_only = Usage {
+            weekly_left_percent: Some(60.0),
+            ..Usage::default()
+        };
+        let line = crate::ui::shown(&usage_line(&agent, &weekly_only));
+        assert!(line.contains("60% left this week"), "{line}");
+        assert!(!line.contains("no usage report"), "{line}");
     }
 
     #[test]
