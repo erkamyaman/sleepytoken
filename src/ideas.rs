@@ -79,7 +79,7 @@ pub fn redact(text: &str) -> String {
     static R: OnceLock<Vec<Regex>> = OnceLock::new();
     let patterns = R.get_or_init(|| {
         [
-            r"\bsk-[A-Za-z0-9_\-]{16,}",
+            r"(?-u:\b)sk-[A-Za-z0-9_\-]{16,}",
             r"(?:ghp|gho|ghu|ghs|github_pat)_[A-Za-z0-9_]{20,}",
             r"xox[abprs]-[A-Za-z0-9\-]{10,}",
             // AWS access keys: long-term (AKIA) and temporary STS (ASIA).
@@ -480,6 +480,11 @@ mod tests {
         ] {
             assert_eq!(redact(&format!("x {secret} y")), "x [redacted] y");
         }
+        // A key right after non-ASCII text is still a key.
+        assert_eq!(
+            redact("使用sk-a1b2c3d4e5f6g7h8 for testing"),
+            "使用[redacted] for testing"
+        );
     }
 
     #[test]
