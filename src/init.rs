@@ -468,11 +468,10 @@ fn format_show_with(
                 && daily > 0
             {
                 // Only Gemini's usage reader reads `daily_requests` (#318), so say so
-                // instead of showing it as applied on every other agent.
-                let read = agents
-                    .iter()
-                    .find(|a| &a.name == name)
-                    .is_some_and(|a| matches!(a.usage, UsageKind::Gemini));
+                // instead of showing it as applied on every other agent. Decide by the
+                // configured usage kind, not `agents::all`: that drops disabled agents,
+                // so a disabled gemini would be flagged as not reading it.
+                let read = agents::usage_kind(name) == UsageKind::Gemini;
                 if read {
                     notes.push(format!("{daily} requests/day"));
                 } else {
@@ -707,6 +706,29 @@ daily_requests = 500
         }
         assert!(line("gemini").ends_with("500 requests/day"), "{out}");
         assert!(!line("gemini").contains("not used"), "{out}");
+
+        // A disabled gemini still reads it when re-enabled, so it is not flagged:
+        // `agents::all` drops disabled agents and must not decide this.
+        let cfg: Config = toml::from_str(
+            "[agents.gemini]\nenabled = false\ndaily_requests = 500\n[agents.codex]\nenabled = false\ndaily_requests = 500\n",
+        )
+        .unwrap();
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("gemini").contains("disabled · 500 requests/day"),
+            "{out}"
+        );
+        assert!(!line("gemini").contains("not used"), "{out}");
+        assert!(
+            line("codex").contains("500 requests/day (not used: only gemini reads it)"),
+            "{out}"
+        );
     }
 
     #[test]
