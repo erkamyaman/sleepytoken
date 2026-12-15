@@ -249,7 +249,16 @@ fn strip_timestamps(title: &str) -> String {
     let mut parts = Vec::new();
     let mut last = 0;
     let mut after_stamp = false;
-    for m in date_re().find_iter(title) {
+    // A date inside a link is link text, not a timestamp: [[2020-01-01]] and
+    // [[file:notes.org][2020-01-01]] keep their date.
+    let links: Vec<_> = link_re()
+        .find_iter(title)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    for m in date_re()
+        .find_iter(title)
+        .filter(|m| !links.iter().any(|&(a, b)| a <= m.start() && m.end() <= b))
+    {
         let before = &title[last..m.start()];
         // Only a `--` sitting between two stamps is a range connector.
         if !(after_stamp && before.trim() == "--") && !before.trim().is_empty() {
@@ -1034,7 +1043,7 @@ Some notes text here that is long enough to be a note snippet.
 
     #[test]
     fn timestamps_leave_the_title() {
-        let body = "* TODO Call the bank about the card <{D1} Mon 10:00>\n* TODO <{D9} Tue> Renew the domain for the blog\n* TODO Review the [draft] plan [{D1} Wed] from [[file:notes.org][the notes]]\n* TODO Book the venue <{D9} Tue 10:00-12:00> for the offsite\n* TODO Hold the workshop <{D9} Tue>--<{D1} Wed> in the main hall\n";
+        let body = "* TODO Call the bank about the card <{D1} Mon 10:00>\n* TODO <{D9} Tue> Renew the domain for the blog\n* TODO Review the [draft] plan [{D1} Wed] from [[file:notes.org][the notes]]\n* TODO Book the venue <{D9} Tue 10:00-12:00> for the offsite\n* TODO Hold the workshop <{D9} Tue>--<{D1} Wed> in the main hall\n* TODO Review [[2020-01-01]] before the migration\n* TODO Read [[file:notes.org][2020-01-01]] before the migration\n";
         assert_eq!(
             texts(&dated(body)),
             [
@@ -1043,6 +1052,8 @@ Some notes text here that is long enough to be a note snippet.
                 "TODO: Review the [draft] plan from the notes",
                 "TODO: Book the venue for the offsite",
                 "TODO: Hold the workshop in the main hall",
+                "TODO: Review 2020-01-01 before the migration",
+                "TODO: Read 2020-01-01 before the migration",
             ]
         );
     }
