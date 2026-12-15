@@ -118,6 +118,20 @@ fn pick_failure(outcome: &Outcome) -> String {
     }
 }
 
+fn mined_summary(source_names: &[String], snippets: usize, ideas: usize) -> String {
+    let sources = report::count(source_names.len(), "source", "sources");
+    let named = if source_names.is_empty() {
+        sources
+    } else {
+        format!("{sources} ({})", source_names.join(", "))
+    };
+    format!(
+        "read {named} · {} → {}",
+        report::count(snippets, "snippet", "snippets"),
+        report::count(ideas, "idea", "ideas")
+    )
+}
+
 /// When a limit lifts, for the night's log: a clock time on the same day, and with its day
 /// otherwise, so a weekly window that resets on Wednesday reads `Wed 09:00`, not `09:00`.
 fn clock(at: DateTime<Local>, now: DateTime<Local>) -> String {
@@ -305,13 +319,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         "mined",
         "",
         "",
-        &format!(
-            "read {} ({}) · {} → {}",
-            report::count(source_names.len(), "source", "sources"),
-            source_names.join(", "),
-            report::count(snippets, "snippet", "snippets"),
-            report::count(candidates.len(), "idea", "ideas")
-        ),
+        &mined_summary(&source_names, snippets, candidates.len()),
     );
 
     let Some(night) = night else {
@@ -453,7 +461,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     if task_list.is_empty() {
         report::write(&night, &task_list, &states, start, Local::now())?;
         log.emit(
-            "end",
+            "empty",
             "",
             "",
             "nothing to work on tonight. Pin something with `sleepytoken pin \"...\"`.",
@@ -1072,5 +1080,18 @@ mod tests {
         assert_eq!(reserve_hit(&agent, &unknown), None);
         agent.reserve_percent = None;
         assert_eq!(reserve_hit(&agent, &low), None);
+    }
+
+    #[test]
+    fn mined_summary_omits_empty_source_brackets() {
+        assert_eq!(
+            mined_summary(&[], 0, 0),
+            "read 0 sources · 0 snippets → 0 ideas"
+        );
+        let names = vec!["markdown notes".to_string(), "GitHub issues".to_string()];
+        assert_eq!(
+            mined_summary(&names, 5, 2),
+            "read 2 sources (markdown notes, GitHub issues) · 5 snippets → 2 ideas"
+        );
     }
 }
