@@ -306,8 +306,12 @@ fn absorb_line(line: &str, session: &mut Session) {
             return;
         }
         if session.cwd.is_none()
-            && let Some(cwd) =
-                find_str(&value, "cwd", 0).or_else(|| find_str(&value, "working_dir", 0))
+            && let Some(cwd) = find_str(&value, "cwd", 0).or_else(|| {
+                value
+                    .get("working_dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| !d.is_empty())
+            })
         {
             session.cwd = Some(PathBuf::from(cwd));
         }
@@ -537,6 +541,25 @@ mod tests {
         .join("\n");
         let s = read_file(&write(dir.path(), "g.jsonl", &body)).unwrap();
         assert_eq!(s.users, ["add a dark mode toggle to the settings page"]);
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+    }
+
+    #[test]
+    fn goose_working_dir_is_top_level_and_non_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"payload":{"working_dir":"/tmp/output/task"}}"#,
+            r#"{"role":"user","cwd":"/home/me/app","content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "n.jsonl", &body)).unwrap();
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+        let body = [
+            r#"{"id":"s1","working_dir":""}"#,
+            r#"{"role":"user","cwd":"/home/me/app","content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "e.jsonl", &body)).unwrap();
         assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
     }
 
