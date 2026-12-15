@@ -499,9 +499,24 @@ fn format_show_with(
             // say so instead of showing it as applied (#134).
             let ignored =
                 !agents::is_builtin(name) && over.command.as_ref().is_none_or(|cmd| cmd.is_empty());
+            // A reserve needs a percent left, which only Codex, `agy` and Gemini with
+            // `daily_requests` report (#317): say so instead of showing it as set. A disabled
+            // or unknown agent already says why it does nothing, so it gets no second note.
+            let reserve_unused = over.reserve_percent.is_some_and(|r| r > 0.0)
+                && !ignored
+                && over.enabled != Some(false)
+                && !agents.iter().find(|a| &a.name == name).is_some_and(|a| {
+                    matches!(a.usage, UsageKind::Codex | UsageKind::Agy)
+                        || (a.usage == UsageKind::Gemini && a.daily_requests.is_some())
+                });
             let mut shown = Vec::new();
             if !notes.is_empty() {
                 shown.push(ui::dim(&notes.join(" · ")));
+            }
+            if reserve_unused {
+                shown.push(ui::amber(&format!(
+                    "(not used: {name} reports no percent left)"
+                )));
             }
             for pat in invalid_patterns {
                 shown.push(ui::amber(&format!("(not a valid regex: {pat})")));
@@ -831,8 +846,44 @@ command = ["my-agent", "--prompt", "{prompt}"]
             line("codex").ends_with("empty command, the default is used"),
             "{out}"
         );
-        assert!(line("gemini").ends_with("reserve 10%"), "{out}");
+        // Gemini without `daily_requests` reports no percent left, so its reserve is unused.
+        assert!(
+            line("gemini").ends_with("reserve 10% (not used: gemini reports no percent left)"),
+            "{out}"
+        );
         assert!(line("my-agent").ends_with("custom command"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_a_reserve_on_an_agent_with_no_percent_left() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.claude]
+reserve_percent = 20
+[agents.codex]
+reserve_percent = 20
+[agents.agy]
+reserve_percent = 20
+[agents.gemini]
+reserve_percent = 20
+daily_requests = 1000
+"#,
+        )
+        .unwrap();
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("claude").ends_with("reserve 20% (not used: claude reports no percent left)"),
+            "{out}"
+        );
+        assert!(line("codex").ends_with("reserve 20%"), "{out}");
+        assert!(line("agy").ends_with("reserve 20%"), "{out}");
+        assert!(line("gemini").ends_with("reserve 20%"), "{out}");
     }
 
     #[test]
