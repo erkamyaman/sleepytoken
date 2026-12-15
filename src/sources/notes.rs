@@ -124,17 +124,49 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
+                // Exclusions apply to where a link points, not only to its spelling:
+                // `alias -> Templates` (or a hidden folder, `node_modules`, Logseq's
+                // internal folder) must not smuggle excluded notes back in.
+                let real = e
+                    .file_type()
+                    .is_dir()
+                    .then(|| std::fs::canonicalize(e.path()).ok())
+                    .flatten();
+                let target_name = real
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|n| n.to_string_lossy());
                 // The graph itself can be named logseq too. Only its internal folder holds backups.
-                if name == "logseq"
-                    && e.file_type().is_dir()
+                if e.file_type().is_dir()
                     && e.path().join("config.edn").is_file()
+                    && (name == "logseq" || target_name.as_deref() == Some("logseq"))
                 {
                     return false;
                 }
                 if e.file_type().is_dir()
-                    && skipped_templates
-                        .iter()
-                        .any(|tpl| e.path() == tpl || e.path().starts_with(tpl))
+                    && skipped_templates.iter().any(|tpl| {
+                        e.path() == tpl
+                            || e.path().starts_with(tpl)
+                            || real.as_deref().is_some_and(|real| {
+                                let tpl =
+                                    std::fs::canonicalize(tpl).unwrap_or_else(|_| tpl.clone());
+                                real == tpl || real.starts_with(&tpl)
+                            })
+                    })
+                {
+                    return false;
+                }
+                // A link straight into a nested vault's templates folder, reached before
+                // that vault itself was walked and its templates registered above.
+                if e.depth() > 0
+                    && e.path_is_symlink()
+                    && let Some(real) = &real
+                    && real.ancestors().skip(1).any(|vault| {
+                        obsidian_templates_dir(vault).is_some_and(|tpl| {
+                            let tpl = std::fs::canonicalize(&tpl).unwrap_or(tpl);
+                            real == &tpl || real.starts_with(&tpl)
+                        })
+                    })
                 {
                     return false;
                 }
@@ -145,10 +177,16 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                         .iter()
                         .any(|m| e.path().join(m).exists())
                         || (e.path().join(".git").exists() && !is_obsidian));
-                let keep =
-                    !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
+                let target_excluded = e.depth() > 0
+                    && target_name
+                        .as_deref()
+                        .is_some_and(|target| target.starts_with('.') || target == "node_modules");
+                let keep = !(name.starts_with('.') && e.depth() > 0)
+                    && name != "node_modules"
+                    && !target_excluded
+                    && !project;
                 if keep && e.file_type().is_dir() {
-                    let real = std::fs::canonicalize(e.path()).unwrap_or_else(|_| e.path().into());
+                    let real = real.unwrap_or_else(|| e.path().into());
                     // Skip only if an earlier walk had at least as much depth left; a
                     // shallower route re-walks (files are de-duplicated below). Each
                     // re-walk is strictly shallower, so link cycles still terminate.
@@ -194,8 +232,25 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     }
     files.sort();
     // The same file reached through a link (or under two configured folders) is read once.
-    let mut seen = std::collections::HashSet::new();
-    files.retain(|(p, _)| seen.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())));
+    // Keep the first spelling, but take the repository from a later duplicate that has
+    // one: a notes-folder link to a repository note must not drop its association.
+    let mut unique: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let mut index: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    for (path, repo) in files {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        match index.get(&key).copied() {
+            Some(i) => {
+                if unique[i].1.is_none() {
+                    unique[i].1 = repo;
+                }
+            }
+            None => {
+                index.insert(key, unique.len());
+                unique.push((path, repo));
+            }
+        }
+    }
+    let files = unique;
     let mut items = Vec::new();
     for (path, repo) in &files {
         let Some(body) = util::read_text(path, 2 * 1024 * 1024) else {
@@ -620,6 +675,83 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
         assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn links_into_excluded_folders_do_not_smuggle_notes_back_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        for dir in [
+            ".obsidian",
+            "Templates",
+            ".hidden",
+            "node_modules/pkg",
+            "logseq/bak",
+        ] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap();
+        }
+        std::fs::write(
+            vault.join(".obsidian/templates.json"),
+            r#"{"folder":"Templates"}"#,
+        )
+        .unwrap();
+        std::fs::write(vault.join("logseq/config.edn"), "").unwrap();
+        for note in [
+            "Templates/Daily.md",
+            ".hidden/secret.md",
+            "node_modules/pkg/readme.md",
+            "logseq/bak/backup.md",
+        ] {
+            std::fs::write(
+                vault.join(note),
+                "- [ ] Excluded note that must stay excluded\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+        // Differently named links into each excluded folder.
+        for (target, link) in [
+            ("Templates", "alias-templates"),
+            (".hidden", "alias-hidden"),
+            ("node_modules", "alias-modules"),
+            ("logseq", "alias-logseq"),
+        ] {
+            if !link_dir(&vault.join(target), &vault.join(link)) {
+                return;
+            }
+        }
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn a_linked_repository_note_keeps_its_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Named so the notes-folder spelling sorts before the repository one.
+        let notes = tmp.path().join("a-notes");
+        let repo = tmp.path().join("z-repo");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("TODO.md"),
+            "- [ ] Write the import script for old notes\n",
+        )
+        .unwrap();
+        if !link_dir(&repo.join("TODO.md"), &notes.join("linked.md")) {
+            return;
+        }
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(notes.display().to_string());
+        let (items, files) = markdown(&cfg, std::slice::from_ref(&repo));
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].repo.as_deref(), Some(repo.as_path()));
     }
 
     #[test]
