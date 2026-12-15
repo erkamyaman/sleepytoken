@@ -102,12 +102,30 @@ fn obsidian_templates_dir(vault: &Path) -> Option<PathBuf> {
     Some(vault.join(folder))
 }
 
+/// The Daily notes template file named in `.obsidian/daily-notes.json`. Obsidian stores the
+/// vault-relative path without `.md`, and the file need not sit in the Templates folder.
+fn obsidian_daily_template_file(vault: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(vault.join(".obsidian/daily-notes.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let template = parsed
+        .get("template")?
+        .as_str()?
+        .trim()
+        .trim_matches(['/', '\\']);
+    if template.is_empty() {
+        return None;
+    }
+    Some(vault.join(format!("{template}.md")))
+}
+
 pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     let max_age = (cfg.days() * 8).max(60);
     let mut files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for dir in note_dirs(cfg) {
         let mut skipped_templates: Vec<PathBuf> =
             obsidian_templates_dir(&dir).into_iter().collect();
+        let mut skipped_template_files: Vec<PathBuf> =
+            obsidian_daily_template_file(&dir).into_iter().collect();
         for entry in WalkDir::new(&dir)
             .max_depth(6)
             .into_iter()
@@ -127,6 +145,9 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                 {
                     return false;
                 }
+                if skipped_template_files.iter().any(|tpl| e.path() == tpl) {
+                    return false;
+                }
                 let is_obsidian = e.path().join(".obsidian").is_dir();
                 let project = e.depth() > 0
                     && e.file_type().is_dir()
@@ -136,13 +157,13 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                         || (e.path().join(".git").exists() && !is_obsidian));
                 let keep =
                     !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
-                if keep
-                    && e.depth() > 0
-                    && e.file_type().is_dir()
-                    && is_obsidian
-                    && let Some(tpl) = obsidian_templates_dir(e.path())
-                {
-                    skipped_templates.push(tpl);
+                if keep && e.depth() > 0 && e.file_type().is_dir() && is_obsidian {
+                    if let Some(tpl) = obsidian_templates_dir(e.path()) {
+                        skipped_templates.push(tpl);
+                    }
+                    if let Some(tpl) = obsidian_daily_template_file(e.path()) {
+                        skipped_template_files.push(tpl);
+                    }
                 }
                 keep
             })
@@ -525,6 +546,77 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
         assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn obsidian_daily_notes_template_outside_templates_folder_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Meta")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"Daily","template":"Meta/Daily template"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Meta/Daily template.md"),
+            "# {{date}}\n- [ ] Review the inbox and plan the day\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn obsidian_daily_notes_template_in_nested_vault_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Obsidian");
+        let vault = root.join("Work");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Meta")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"Daily","template":"Meta/Daily template"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Meta/Daily template.md"),
+            "# {{date}}\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(root.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn obsidian_daily_template_file_ignores_missing_empty_and_bad_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        assert_eq!(obsidian_daily_template_file(&vault), None);
+        for config in [r#"{"template":""}"#, "not json"] {
+            std::fs::write(vault.join(".obsidian/daily-notes.json"), config).unwrap();
+            assert_eq!(obsidian_daily_template_file(&vault), None);
+        }
     }
 
     #[test]
