@@ -391,6 +391,14 @@ fn checkbox(raw: &str) -> Option<(&str, bool)> {
     None
 }
 
+/// Whether an Org item's text is struck through whole, `+text+` with no other `+` inside.
+fn struck_whole(text: &str) -> bool {
+    text.len() > 2
+        && text.starts_with('+')
+        && text.ends_with('+')
+        && !text[1..text.len() - 1].contains('+')
+}
+
 fn is_planning(line: &str) -> bool {
     ["SCHEDULED:", "DEADLINE:", "CLOSED:"]
         .iter()
@@ -592,6 +600,8 @@ fn checkbox_lines(
         }
         let line = raw.trim();
         let (text, weight) = match checkbox(raw) {
+            // `+text+` is Org strikethrough: an open box struck through whole was crossed out.
+            Some((rest, true)) if struck_whole(rest) => continue,
             Some((rest, true)) if rest.chars().count() >= 8 => (rest, 3.0),
             Some(_) => continue,
             // A bare label such as `Next steps:` is not an idea by itself.
@@ -948,6 +958,18 @@ Some notes text here that is long enough to be a note snippet.
                 "(under \"Tasks\") Publish the manual",
                 "(under \"Tasks\") Counter set box item",
                 "(under \"Tasks\") Write the release notes covering the billing switch",
+            ]
+        );
+    }
+
+    #[test]
+    fn struck_through_checkbox_is_not_an_idea() {
+        let body = "* Ideas\n- [ ] +Rewrite the scheduler in Go+\n- [ ] Support C++ and Go+ builds\n- [ ] Add a weekly digest of finished tasks\n";
+        assert_eq!(
+            texts(body),
+            [
+                "(under \"Ideas\") Support C++ and Go+ builds",
+                "(under \"Ideas\") Add a weekly digest of finished tasks",
             ]
         );
     }
