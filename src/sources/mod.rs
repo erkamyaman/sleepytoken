@@ -216,8 +216,9 @@ fn comment_opener(rest: &str) -> Option<(usize, &'static str, &'static str)> {
     let bytes = rest.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
-        // An escaped backtick opens no code span.
-        if bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'`') {
+        // An escaped backtick opens no code span, and an escaped backslash escapes nothing:
+        // only an odd number of backslashes before a backtick leaves it escaped.
+        if bytes[at] == b'\\' && matches!(bytes.get(at + 1), Some(b'`' | b'\\')) {
             at += 2;
             continue;
         }
@@ -827,6 +828,22 @@ mod tests {
                 "Build a tiny menu bar token meter",
                 "Explain `%%` in the guide",
                 "Document `` `%%` `` in the guide",
+            ]
+        );
+
+        // Two literal backslashes do not escape the backtick after them, so the code span
+        // still opens and the balanced comment after it is removed, not left open over the
+        // next task. The same holds for the HTML marker.
+        let body = "- [ ] Keep \\\\`code` %% hidden `x` %% visible\n- [ ] Write the release notes for the beta\n- [ ] Keep \\\\`code` <!-- hidden `x` --> visible\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Keep \\\\`code` visible",
+                "Write the release notes for the beta",
+                "Keep \\\\`code` visible",
+                "Build a tiny menu bar token meter",
             ]
         );
     }
