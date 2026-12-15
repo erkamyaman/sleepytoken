@@ -370,12 +370,28 @@ pub fn jira() -> Option<Vec<Item>> {
     )
 }
 
+fn strip_html_comments(mut rest: &str) -> String {
+    let mut out = String::with_capacity(rest.len());
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start + 4..];
+        if let Some(end) = rest.find("-->") {
+            rest = &rest[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// An issue's title and body as one line: `Add dark mode. The toggle goes in settings`. A title
 /// that already ends a sentence (`Why does login hang?`) gets no second mark, and an issue with no
 /// body is its title alone.
 fn title_and_body(title: &str, body: &str) -> String {
     let title = title.trim();
-    let body = body.trim();
+    let stripped = strip_html_comments(body);
+    let body = stripped.trim();
     if body.is_empty() {
         title.to_string()
     } else if title.is_empty() {
@@ -578,6 +594,17 @@ mod tests {
         );
         assert_eq!(title_and_body("Add dark mode", "  \n"), "Add dark mode");
         assert_eq!(title_and_body("", "Only on Safari"), "Only on Safari");
+        assert_eq!(
+            title_and_body(
+                "Login fails on Safari",
+                "<!-- Thanks for the report!\nPlease fill in every section. -->\nThe sign-in button spins.",
+            ),
+            "Login fails on Safari. The sign-in button spins."
+        );
+        assert_eq!(
+            title_and_body("Add dark mode", "  <!-- template hint --> \n"),
+            "Add dark mode"
+        );
     }
 
     #[test]
