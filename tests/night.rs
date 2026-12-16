@@ -699,7 +699,7 @@ fn ctrl_c_while_picking_stops_the_picker_and_keeps_the_pins() {
     std::fs::write(
         &slow,
         format!(
-            "#!/bin/sh\ncase \"$1\" in\n  *\"choosing work\"*) echo $$ > {pid}; exec sleep 60 ;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n  *\"choosing work\"*) echo $$ > '{pid}'; exec sleep 60 ;;\nesac\n",
             pid = root.join("picker.pid").display()
         ),
     )
@@ -708,14 +708,14 @@ fn ctrl_c_while_picking_stops_the_picker_and_keeps_the_pins() {
     std::fs::write(
         &other,
         format!(
-            "#!/bin/sh\ntouch {}\n",
+            "#!/bin/sh\ntouch '{}'\n",
             root.join("other-started").display()
         ),
     )
     .unwrap();
     let mut text = std::fs::read_to_string(&config).unwrap();
-    text = text.replace("first_pick = 2", "first_pick = 3\npicker = \"slow\"");
-    text = text.replace("max_tasks = 2", "max_tasks = 3");
+    text = text.replace("first_pick = 2", "first_pick = 4\npicker = \"slow\"");
+    text = text.replace("max_tasks = 2", "max_tasks = 4");
     text.push_str(&format!(
         "[agents.slow]\ncommand = {}\n[agents.other]\ncommand = {}\n",
         agent_cmd(&slow),
@@ -727,9 +727,24 @@ fn ctrl_c_while_picking_stops_the_picker_and_keeps_the_pins() {
         .output()
         .unwrap();
     assert!(pin.status.success());
+    // A pin that is also tonight's prompt is dropped as a task, but it still
+    // has to come back if the night stops before any work starts.
+    let pin = sleepytoken(&root, &config)
+        .args(["pin", "tidy", "the", "readme"])
+        .output()
+        .unwrap();
+    assert!(pin.status.success());
 
     let night = sleepytoken(&root, &config)
-        .args(["run", "--for", "3m", "--agents", "slow,other", "--out"])
+        .args([
+            "run",
+            "tidy the readme",
+            "--for",
+            "3m",
+            "--agents",
+            "slow,other",
+            "--out",
+        ])
         .arg(&out_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -777,7 +792,7 @@ fn ctrl_c_while_picking_stops_the_picker_and_keeps_the_pins() {
     );
     assert_eq!(
         std::fs::read_to_string(root.join("state/queue.md")).unwrap(),
-        "- write a haiku about tokens\n",
+        "- write a haiku about tokens\n- tidy the readme\n",
         "{stdout}"
     );
 }

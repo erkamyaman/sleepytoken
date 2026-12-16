@@ -347,6 +347,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         task_list.push(t);
     }
     for pin in take_queue() {
+        // Remember every pin taken off the queue, including one that matches
+        // the prompt, so a stop before any work starts can put it back.
+        pins.push(pin.clone());
         if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
             continue;
         }
@@ -357,7 +360,6 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             &task_list,
         );
         task_list.push(t);
-        pins.push(pin);
     }
 
     let want = opts
@@ -453,9 +455,17 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     if runner::stopped() {
         // Stopped while choosing the work: nothing was prepared or started,
         // so put the pins back for the next night instead of losing them.
-        tasks::restore_queue(&pins);
+        let restored = tasks::restore_queue(&pins);
         report::write(&night, &[], &states, start, Local::now())?;
         let mut message = "you stopped the night before any work started".to_string();
+        if let Err(err) = restored {
+            log.emit("end", "", "", &message);
+            bail!(
+                "could not put the pinned tasks back in {}: {err}\npin them again: {}",
+                queue_path().display(),
+                pins.join(" | ")
+            );
+        }
         if !pins.is_empty() {
             message.push_str(&format!(
                 ", {} back in the queue",
