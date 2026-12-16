@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `run --for` takes a decimal number before the unit: `--for 1.5h` is 90 minutes and `--for 0.5h` is 30, as `90m` and `30m` are. A number with no unit, like `1.5`, and a total of zero are still refused. Before, `1.5h` was refused with `--for takes a duration like 6h, 90m or 1h30m` (#516, #539 by @tannn86).
 - `sleepytoken report` and `replay` before the first night say `no night has run yet`, as they do with an empty out folder. Before, a missing out folder printed the OS error with the full path, like `no nights in ~/sleepytoken: No such file or directory (os error 2)` (#511, #534 by @Jackzigen).
 - On Windows, an agent npm installs as a native binary, like OpenCode, starts. Before, only a launcher that runs `node <script>` was started directly, so the `.cmd` of a native agent got the multi-line prompt, Rust refused it with `batch file arguments are invalid`, and every task failed (#471, #472 by @rithikbr1974-afk).
 - Org files are read whatever the case of their extension: `inbox.ORG` and `Plans.Org` are read like `todo.org`. Before, only a lower-case `.org` was read, so their tasks were not found. `.org_archive` files, `archive.org` and `<name>_archive.org` (in any case) are still left out (#353, #439 by @JuanMCanchala).
