@@ -210,17 +210,25 @@ fn trim_folder(folder: &str) -> String {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PinKey {
+    Continue(String),
+    Text(String),
+}
+
 /// A pin as it is compared for "already pinned": a `continue` folder is trimmed, so a line an earlier build
 /// queued with a trailing separator still matches the same folder pinned now, and plain text is compared
-/// lowercased with runs of whitespace collapsed to a single space.
-fn same_pin_text(line: &str) -> String {
+/// lowercased with runs of whitespace collapsed to a single space. The two kinds stay distinct so a
+/// capitalized plain-text pin like `Continue /path` never collides with a real `continue /path` folder pin.
+fn same_pin_text(line: &str) -> PinKey {
     match line.strip_prefix("continue ") {
-        Some(folder) => format!("continue {}", trim_folder(folder.trim())),
-        None => line
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase(),
+        Some(folder) => PinKey::Continue(trim_folder(folder.trim())),
+        None => PinKey::Text(
+            line.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase(),
+        ),
     }
 }
 
@@ -592,7 +600,14 @@ mod tests {
             same_pin_text("continue /tmp/Task"),
             same_pin_text("continue /tmp/task")
         );
-        assert_eq!(same_pin_text("Write notes/"), "write notes/");
+        assert_ne!(
+            same_pin_text("Continue /tmp/task"),
+            same_pin_text("continue /tmp/task")
+        );
+        assert_eq!(
+            same_pin_text("Write notes/"),
+            PinKey::Text("write notes/".into())
+        );
         assert_eq!(
             same_pin_text("Write a haiku  about tokens"),
             same_pin_text("write a haiku about tokens")
