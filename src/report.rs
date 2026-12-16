@@ -26,8 +26,13 @@ pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
 
 fn excerpt(path: &Path, lines: usize) -> Option<String> {
     let text = std::fs::read_to_string(path).ok()?;
-    let excerpt = text.lines().take(lines).collect::<Vec<_>>().join("\n");
-    (!excerpt.trim().is_empty()).then_some(excerpt)
+    let excerpt = text
+        .lines()
+        .skip_while(|line| line.trim().is_empty())
+        .take(lines)
+        .collect::<Vec<_>>()
+        .join("\n");
+    (!excerpt.is_empty()).then_some(excerpt)
 }
 
 fn strip_marks(line: &str) -> String {
@@ -691,6 +696,7 @@ mod tests {
 
     #[test]
     fn report_falls_back_to_notes_when_done_is_blank() {
+        let padded_done = format!("{}Finished.\n", " \t\n".repeat(20));
         for (done, notes, expected_excerpt) in [
             ("", "Notes from the run.\n", Some("> Notes from the run.")),
             (
@@ -700,6 +706,11 @@ mod tests {
             ),
             (" \t\n", "\n   \n", None),
             ("Finished.\n", "Notes from the run.\n", Some("> Finished.")),
+            (
+                padded_done.as_str(),
+                "Notes from the run.\n",
+                Some("> Finished."),
+            ),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let task_dir = dir.path().join("sample-task");
