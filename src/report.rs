@@ -174,6 +174,9 @@ fn agent_end_state(a: &AgentState, end: DateTime<Local>) -> String {
     }
 }
 
+/// What `## Work` says when the night picked nothing, so the report is not a bare heading.
+const NOTHING_PICKED: &str = "\nNothing was picked tonight. Pin something with `sleepytoken pin \"...\"` or add ideas to your notes.\n";
+
 pub fn write(
     night: &Path,
     tasks: &[Task],
@@ -186,12 +189,19 @@ pub fn write(
         .iter()
         .filter(|t| t.status == Status::Pending && t.runs > 0)
         .count();
+    let gave_up = tasks.iter().filter(|t| t.status == Status::Failed).count();
+    // A night where every task gave up must not read like one with nothing to do.
+    let gave_up = if gave_up > 0 {
+        format!(", {gave_up} gave up")
+    } else {
+        String::new()
+    };
     let runs: u32 = agents.iter().map(|a| a.runs).sum();
     let limits: u32 = agents.iter().map(|a| a.limits).sum();
     let runs = count(runs as usize, "run", "runs");
     let limits = count(limits as usize, "limit hit", "limits hit");
     let mut s = format!(
-        "# sleepytoken · night of {}\n\n{} → {} · {} · {runs} · {limits} · {done} done, {progress} in progress\n\n",
+        "# sleepytoken · night of {}\n\n{} → {} · {} · {runs} · {limits} · {done} done, {progress} in progress{gave_up}\n\n",
         start.format("%Y-%m-%d"),
         start.format("%H:%M"),
         end.format("%H:%M"),
@@ -239,6 +249,9 @@ pub fn write(
         ));
     }
     s.push_str("\n## Work\n");
+    if tasks.is_empty() {
+        s.push_str(NOTHING_PICKED);
+    }
     for (n, t) in tasks.iter().enumerate() {
         s.push_str(&format!(
             "\n### {}. {} ({})\n\n",
@@ -277,7 +290,7 @@ pub fn write(
         s.push('\n');
         match (&t.branch, &t.repo) {
             (Some(b), Some(repo)) => s.push_str(&format!(
-                "Keep: `git -C {repo} log {b}` and merge it yourself · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`\n",
+                "Keep: `git -C {repo} log {b}` and merge it yourself (its checkpoint commits skipped your `pre-commit` and `commit-msg` hooks, so run those checks before you merge) · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`\n",
                 repo = util::shell_path(repo),
                 dir = util::shell_path(&t.dir),
             )),
@@ -295,7 +308,7 @@ pub fn write(
         String::new()
     };
     Ok(format!(
-        "{done} done, {progress} in progress, {runs}, {limits}{to_check} · {}",
+        "{done} done, {progress} in progress{gave_up}, {runs}, {limits}{to_check} · {}",
         util::tilde(&path)
     ))
 }
@@ -434,6 +447,68 @@ mod tests {
         );
         let summary = write(dir.path(), &[], &[], now, now).unwrap();
         assert!(summary.contains(", 0 runs, 0 limits hit · "), "{summary}");
+    }
+
+    #[test]
+    fn a_task_that_gave_up_is_counted_in_the_header_and_the_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let task_dir = dir.path().join("haiku");
+        std::fs::create_dir(&task_dir).unwrap();
+        let task = |status, slug: &str| Task {
+            slug: slug.into(),
+            title: slug.into(),
+            kind: "build".into(),
+            why: String::new(),
+            brief: String::new(),
+            repo: None,
+            from: vec![],
+            dir: task_dir.clone(),
+            branch: None,
+            status,
+            agents: vec!["broken".into()],
+            last_agent: None,
+            runs: 3,
+            failures: 3,
+            note: String::new(),
+            limited_by: vec![],
+        };
+        let now = Local::now();
+        let agents = [agent_state("broken", 3, 0)];
+        let summary = write(
+            dir.path(),
+            &[task(Status::Failed, "haiku")],
+            &agents,
+            now,
+            now,
+        )
+        .unwrap();
+        assert!(
+            summary.starts_with("0 done, 0 in progress, 1 gave up, 3 runs, 0 limits hit · "),
+            "{summary}"
+        );
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        let header = report.lines().nth(2).unwrap();
+        assert!(
+            header.ends_with(" · 0 done, 0 in progress, 1 gave up"),
+            "{header}"
+        );
+        assert!(report.contains("### 1. haiku (gave up)"), "{report}");
+
+        let two = [task(Status::Failed, "one"), task(Status::Failed, "two")];
+        let summary = write(dir.path(), &two, &agents, now, now).unwrap();
+        assert!(
+            summary.starts_with("0 done, 0 in progress, 2 gave up, "),
+            "{summary}"
+        );
+
+        // A night where nothing gave up reads as before.
+        let summary = write(dir.path(), &[task(Status::Done, "ok")], &agents, now, now).unwrap();
+        assert!(!summary.contains("gave up"), "{summary}");
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        assert!(
+            !report.lines().nth(2).unwrap().contains("gave up"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -601,6 +676,20 @@ mod tests {
     }
 
     #[test]
+    fn a_night_with_no_tasks_says_so_under_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Local::now();
+        write(dir.path(), &[], &[agent_state("solo", 0, 0)], now, now).unwrap();
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        assert!(
+            report.ends_with(
+                "\n## Work\n\nNothing was picked tonight. Pin something with `sleepytoken pin \"...\"` or add ideas to your notes.\n"
+            ),
+            "{report}"
+        );
+    }
+
+    #[test]
     fn report_lists_guessed_answers_first() {
         let dir = tempfile::tempdir().unwrap();
         let task_dir = dir.path().join("grok-adapter");
@@ -645,6 +734,42 @@ mod tests {
         assert!(
             report.contains("- Worked on by: codex (1 run)\n"),
             "{report}"
+        );
+    }
+
+    #[test]
+    fn keep_line_for_a_fix_branch_says_checkpoints_skipped_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let task_dir = dir.path().join("fix-login");
+        std::fs::create_dir(&task_dir).unwrap();
+        let task = Task {
+            slug: "fix-login".into(),
+            title: "Fix login".into(),
+            kind: "fix".into(),
+            why: String::new(),
+            brief: String::new(),
+            repo: Some(dir.path().join("app")),
+            from: vec![],
+            dir: task_dir,
+            branch: Some("sleepytoken/2026-12-16-fix-login".into()),
+            status: Status::Done,
+            agents: vec!["codex".into()],
+            last_agent: None,
+            runs: 1,
+            failures: 0,
+            note: String::new(),
+            limited_by: vec![],
+        };
+        let now = Local::now();
+        write(dir.path(), &[task], &[agent_state("codex", 1, 0)], now, now).unwrap();
+        let report = std::fs::read_to_string(dir.path().join("REPORT.md")).unwrap();
+        let keep = report
+            .lines()
+            .find(|l| l.starts_with("Keep: "))
+            .expect(&report);
+        assert!(
+            keep.contains("skipped your `pre-commit` and `commit-msg` hooks, so run those checks before you merge"),
+            "{keep}"
         );
     }
 

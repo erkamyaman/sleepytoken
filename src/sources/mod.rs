@@ -208,10 +208,53 @@ fn without_status_box(item: &str) -> &str {
     }
 }
 
+/// The first comment opener in `rest` that is not inside inline code, as its byte offset, the
+/// opener and its closing mark. A code span opens with a run of backticks and closes with a run
+/// of the same length on the same line; an unmatched run is literal text, so a comment after it
+/// still opens. In Obsidian, `` `%%` `` is shown as code, not read as a comment (#309).
+fn comment_opener(rest: &str) -> Option<(usize, &'static str, &'static str)> {
+    let bytes = rest.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        // An escaped backtick opens no code span, and an escaped backslash escapes nothing:
+        // only an odd number of backslashes before a backtick leaves it escaped.
+        if bytes[at] == b'\\' && matches!(bytes.get(at + 1), Some(b'`' | b'\\')) {
+            at += 2;
+            continue;
+        }
+        if bytes[at] == b'`' {
+            let width = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+            let mut scan = at + width;
+            let mut closed = None;
+            while scan < bytes.len() {
+                if bytes[scan] == b'`' {
+                    let run = bytes[scan..].iter().take_while(|&&b| b == b'`').count();
+                    if run == width {
+                        closed = Some(scan + run);
+                        break;
+                    }
+                    scan += run;
+                } else {
+                    scan += rest[scan..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            at = closed.unwrap_or(at + width);
+            continue;
+        }
+        for (start, close) in [("%%", "%%"), ("<!--", "-->")] {
+            if rest[at..].starts_with(start) {
+                return Some((at, start, close));
+            }
+        }
+        at += rest[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
 /// The text of `line` outside comments, and the comment still open at its end: Obsidian's
 /// `%% ... %%` and HTML's `<!-- ... -->`, which may span lines. `open` is the closing mark of a
 /// comment left open by an earlier line. Nothing in a comment is shown in the note, so nothing in
-/// it is an idea.
+/// it is an idea. An opener inside inline code opens no comment.
 fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Option<&'static str>) {
     let mut out = String::new();
     let mut rest = line;
@@ -224,11 +267,7 @@ fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Opti
             open = None;
             continue;
         }
-        let first = [("%%", "%%"), ("<!--", "-->")]
-            .into_iter()
-            .filter_map(|(start, close)| rest.find(start).map(|at| (at, start, close)))
-            .min_by_key(|&(at, ..)| at);
-        let Some((at, start, close)) = first else {
+        let Some((at, start, close)) = comment_opener(rest) else {
             out.push_str(rest);
             return (out, None);
         };
@@ -257,10 +296,24 @@ fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW` or
-/// `WAITING`, the markers Logseq gives a task until it is `DONE` or `CANCELED`.
+/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW`,
+/// `WAITING`, `WAIT`, `STARTED` or `IN-PROGRESS`, the markers Logseq gives a task until it is
+/// `DONE` or `CANCELED`.
 fn logseq_open_task(rest: &str) -> Option<&str> {
-    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"]).map(without_priority)
+    logseq_marker(
+        rest,
+        &[
+            "TODO",
+            "DOING",
+            "LATER",
+            "NOW",
+            "WAITING",
+            "WAIT",
+            "STARTED",
+            "IN-PROGRESS",
+        ],
+    )
+    .map(without_priority)
 }
 
 /// `task` without a Logseq priority like `[#A]` right at its start. Logseq writes it after the
@@ -281,13 +334,21 @@ fn without_priority(task: &str) -> &str {
     task
 }
 
-/// `text` without the dates and priority of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
-/// start and `➕` created, each with a `YYYY-MM-DD` date, and `🔺 ⏫ 🔼 🔽 ⏬` for priority. They are
-/// metadata the plugin keeps at the end of the line, not part of the idea, and they change each
-/// time the task is rescheduled. Any other emoji, and a sign with no date after it, stay.
+/// `text` without the signs of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
+/// start and `➕` created, each with a `YYYY-MM-DD` date; `🔺 ⏫ 🔼 🔽 ⏬` for priority;
+/// `🆔` and `⛔` with the task ids they name; `🏁 keep` / `🏁 delete` for what to do
+/// once the task is done; and `🔁` with a recognisable recurrence rule after it (`every week
+/// on Friday`, `every month when done`, `every Monday`). They are metadata the plugin keeps at the end of the line, not
+/// part of the idea, and they change each time the task is rescheduled. Any other emoji,
+/// a sign with no value after it, a `🔁` with no recognisable rule after it (as in `Add a 🔁
+/// repeat button`), a tag or text after a rule, and brackets that are not a Dataview field stay. The
+/// same fields in Dataview format, as `[due:: 2026-12-18]` or `(repeat:: every day)`, go too.
 fn without_task_signs(text: &str) -> Cow<'_, str> {
     const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
     const PRIORITY_SIGNS: [char; 5] = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+    const ID_SIGNS: [char; 2] = ['🆔', '⛔'];
+    const DONE_SIGN: char = '🏁';
+    const RECURRENCE_SIGN: char = '🔁';
     // Emoji may carry a variation selector right after them.
     fn after_sign(rest: &str) -> &str {
         rest.strip_prefix('\u{fe0f}').unwrap_or(rest)
@@ -303,7 +364,267 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         });
         (shaped && !rest[10..].starts_with(|c: char| c.is_ascii_digit())).then_some(10)
     }
-    if !text.contains(|c| DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c)) {
+    /// The end of the recurrence rule at the start of `rest` (the text after `🔁`), or `None`
+    /// when what follows is not a rule. A rule is `every`, an optional count, a unit (`day`,
+    /// `weeks`, `weekday`, a weekday or month name, …), an optional `on …` clause (weekdays, `the last Friday`,
+    /// `January 15th`, …) and an optional `when done`. Only those words are consumed, so the
+    /// rule stops before any other sign, tag or text, which stays.
+    fn recurrence_end(rest: &str) -> Option<usize> {
+        // The next word at or after `pos`, as its byte range. Words are ASCII letters and
+        // digits separated by spaces or tabs; anything else (an emoji, `#`, …) ends the rule.
+        fn next_word(rest: &str, pos: usize) -> Option<(usize, usize)> {
+            let bytes = rest.as_bytes();
+            let mut start = pos;
+            while start < bytes.len() && matches!(bytes[start], b' ' | b'\t') {
+                start += 1;
+            }
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                end += 1;
+            }
+            (end > start).then_some((start, end))
+        }
+        fn is(rest: &str, word: (usize, usize), options: &[&str]) -> bool {
+            options
+                .iter()
+                .any(|option| rest[word.0..word.1].eq_ignore_ascii_case(option))
+        }
+        const WEEKDAYS: [&str; 17] = [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday",
+            "saturday",
+            "sunday",
+            "mon",
+            "tue",
+            "tues",
+            "wed",
+            "thu",
+            "thur",
+            "thurs",
+            "fri",
+            "sat",
+            "sun",
+        ];
+        const MONTHS: [&str; 24] = [
+            "january",
+            "february",
+            "march",
+            "april",
+            "may",
+            "june",
+            "july",
+            "august",
+            "september",
+            "october",
+            "november",
+            "december",
+            "jan",
+            "feb",
+            "mar",
+            "apr",
+            "jun",
+            "jul",
+            "aug",
+            "sep",
+            "sept",
+            "oct",
+            "nov",
+            "dec",
+        ];
+        // `15`, `15th`, `first`, `last`, … as in `on the 15th` or `on January 15th`.
+        fn ordinal(rest: &str, word: (usize, usize)) -> bool {
+            if is(
+                rest,
+                word,
+                &["first", "second", "third", "fourth", "fifth", "last"],
+            ) {
+                return true;
+            }
+            let text = &rest[word.0..word.1];
+            let digits = text
+                .strip_suffix(|c: char| c.is_ascii_alphabetic())
+                .and_then(|head| head.strip_suffix(|c: char| c.is_ascii_alphabetic()))
+                .unwrap_or(text);
+            !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && (digits.len() == text.len()
+                    || ["st", "nd", "rd", "th"]
+                        .iter()
+                        .any(|suffix| text[digits.len()..].eq_ignore_ascii_case(suffix)))
+        }
+        let mut word = next_word(rest, 0)?;
+        if !is(rest, word, &["every"]) {
+            return None;
+        }
+        word = next_word(rest, word.1)?;
+        // An optional count: `every 2 weeks`, `every other week`.
+        if rest[word.0..word.1].bytes().all(|b| b.is_ascii_digit()) || is(rest, word, &["other"]) {
+            word = next_word(rest, word.1)?;
+        }
+        // A weekday or month name is a unit too: `every Monday`, `every January`.
+        let named_unit = is(rest, word, &WEEKDAYS) || is(rest, word, &MONTHS);
+        if !named_unit
+            && !is(
+                rest,
+                word,
+                &[
+                    "day", "days", "week", "weeks", "month", "months", "year", "years", "weekday",
+                    "weekdays", "weekend", "weekends",
+                ],
+            )
+        {
+            return None;
+        }
+        let mut end = word.1;
+        // `every January 15th`: the day belongs to the rule, as in `on January 15th`.
+        if is(rest, word, &MONTHS)
+            && let Some(day) = next_word(rest, end).filter(|day| ordinal(rest, *day))
+        {
+            end = day.1;
+        }
+        // An optional `on …` clause, consumed only when it parses as one.
+        if let Some(on) = next_word(rest, end).filter(|word| is(rest, *word, &["on"]))
+            && let Some(first) = next_word(rest, on.1)
+        {
+            let clause_end = if is(rest, first, &WEEKDAYS) {
+                // A weekday list: `on Monday, Wednesday`, `on Monday and Wednesday`.
+                let mut list_end = first.1;
+                loop {
+                    let after_comma = if rest[list_end..].starts_with(',') {
+                        next_word(rest, list_end + 1)
+                    } else {
+                        None
+                    };
+                    let after_and = next_word(rest, list_end)
+                        .filter(|word| is(rest, *word, &["and"]))
+                        .and_then(|and| next_word(rest, and.1));
+                    match after_comma.or(after_and) {
+                        Some(day) if is(rest, day, &WEEKDAYS) => list_end = day.1,
+                        _ => break,
+                    }
+                }
+                Some(list_end)
+            } else if is(rest, first, &["the"]) {
+                // `on the 15th`, `on the last Friday`, `on the 15th of January`.
+                next_word(rest, first.1)
+                    .filter(|word| ordinal(rest, *word))
+                    .map(|nth| {
+                        let mut clause_end = nth.1;
+                        if let Some(day) = next_word(rest, clause_end)
+                            .filter(|word| is(rest, *word, &WEEKDAYS) || is(rest, *word, &["day"]))
+                        {
+                            clause_end = day.1;
+                        }
+                        if let Some(month) = next_word(rest, clause_end)
+                            .filter(|word| is(rest, *word, &["of"]))
+                            .and_then(|of| next_word(rest, of.1))
+                            .filter(|word| is(rest, *word, &MONTHS) || is(rest, *word, &["the"]))
+                        {
+                            clause_end = month.1;
+                            if is(rest, month, &["the"])
+                                && let Some(name) = next_word(rest, clause_end).filter(|word| {
+                                    is(rest, *word, &MONTHS) || is(rest, *word, &["month"])
+                                })
+                            {
+                                clause_end = name.1;
+                            }
+                        }
+                        clause_end
+                    })
+            } else if is(rest, first, &MONTHS) {
+                // `on January 15th`.
+                next_word(rest, first.1)
+                    .filter(|word| ordinal(rest, *word))
+                    .map(|day| day.1)
+            } else if ordinal(rest, first) {
+                Some(first.1)
+            } else {
+                None
+            };
+            if let Some(clause_end) = clause_end {
+                end = clause_end;
+            }
+        }
+        // An optional `when done` suffix.
+        if let Some(done) = next_word(rest, end)
+            .filter(|word| is(rest, *word, &["when"]))
+            .and_then(|when| next_word(rest, when.1))
+            .filter(|word| is(rest, *word, &["done"]))
+        {
+            end = done.1;
+        }
+        Some(end)
+    }
+    // A Dataview inline field, `[due:: 2026-12-18]` or `(repeat:: every day)`: a name of
+    // letters, digits, `-` or `_`, then `::`, a space and a value up to the closing
+    // bracket. `[draft]`, `[[Page]]` and `(see the Foo::bar docs)` are not fields.
+    fn dataview_field_len(rest: &str) -> Option<usize> {
+        let (open, close) = match rest.chars().next()? {
+            '[' => ('[', ']'),
+            '(' => ('(', ')'),
+            _ => return None,
+        };
+        let inner = &rest[open.len_utf8()..];
+        let name_len = inner
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count();
+        if name_len == 0 {
+            return None;
+        }
+        let after_name = inner[name_len..].strip_prefix("::")?;
+        let value = after_name.strip_prefix([' ', '\t'])?;
+        let end = value.find(close)?;
+        if value[..end].trim().is_empty() {
+            return None;
+        }
+        Some(
+            open.len_utf8()
+                + name_len
+                + 2
+                + (after_name.len() - value.len())
+                + end
+                + close.len_utf8(),
+        )
+    }
+    fn id_list_len(rest: &str) -> Option<usize> {
+        fn id_len(id: &str) -> usize {
+            id.bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                .count()
+        }
+        let mut len = id_len(rest);
+        if len == 0 {
+            return None;
+        }
+        let mut rest = &rest[len..];
+        while let Some(next) = rest.strip_prefix(',').filter(|next| id_len(next) > 0) {
+            len += 1 + id_len(next);
+            rest = &next[id_len(next)..];
+        }
+        Some(len)
+    }
+    fn done_action_len(rest: &str) -> Option<usize> {
+        ["keep", "delete"].iter().find_map(|word| {
+            rest.strip_prefix(word)
+                .filter(|after| {
+                    !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                .map(|_| word.len())
+        })
+    }
+    if !text.contains(|c| {
+        DATE_SIGNS.contains(&c)
+            || PRIORITY_SIGNS.contains(&c)
+            || ID_SIGNS.contains(&c)
+            || c == DONE_SIGN
+            || c == '['
+            || c == '('
+            || c == RECURRENCE_SIGN
+    }) {
         return Cow::Borrowed(text);
     }
     let mut kept = String::with_capacity(text.len());
@@ -313,9 +634,22 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         let after = &rest[c.len_utf8()..];
         let dropped = if PRIORITY_SIGNS.contains(&c) {
             Some(after_sign(after))
+        } else if c == RECURRENCE_SIGN {
+            // Only a recognisable rule goes; a `🔁` in prose, and whatever follows a rule,
+            // stay.
+            let rule = after_sign(after);
+            recurrence_end(rule).map(|end| &rule[end..])
         } else if DATE_SIGNS.contains(&c) {
             let spaced = after_sign(after).trim_start_matches([' ', '\t']);
             date_len(spaced).map(|n| &spaced[n..])
+        } else if ID_SIGNS.contains(&c) {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            id_list_len(spaced).map(|n| &spaced[n..])
+        } else if c == DONE_SIGN {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            done_action_len(spaced).map(|n| &spaced[n..])
+        } else if c == '[' || c == '(' {
+            dataview_field_len(rest).map(|n| &rest[n..])
         } else {
             None
         };
@@ -365,6 +699,39 @@ fn logseq_planning(line: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
         })
+}
+
+/// A Logseq Org block marker line, like `#+BEGIN_COMMENT` or `#+end_src`: whether it opens
+/// (`true`) or closes (`false`) a block, and the block name in capitals. Anything after the
+/// name, like the language in `#+BEGIN_SRC rust`, is not part of it.
+fn org_block_marker(line: &str) -> Option<(bool, String)> {
+    let rest = line.strip_prefix("#+")?;
+    let (opens, rest) = if rest
+        .get(..6)
+        .is_some_and(|s| s.eq_ignore_ascii_case("BEGIN_"))
+    {
+        (true, &rest[6..])
+    } else if rest
+        .get(..4)
+        .is_some_and(|s| s.eq_ignore_ascii_case("END_"))
+    {
+        (false, &rest[4..])
+    } else {
+        return None;
+    };
+    let name: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        .collect();
+    let after = &rest[name.len()..];
+    (!name.is_empty() && (after.is_empty() || after.starts_with([' ', '\t'])))
+        .then(|| (opens, name.to_ascii_uppercase()))
+}
+
+/// Org blocks whose contents are not note text, as in a code fence: a comment, an example,
+/// source code, a query or an export. Other blocks, like `QUOTE`, hold text that is read.
+fn org_block_is_skipped(name: &str) -> bool {
+    matches!(name, "COMMENT" | "EXAMPLE" | "SRC" | "QUERY" | "EXPORT")
 }
 
 /// `text` without an Obsidian block ID at its very end: a space, `^`, then
@@ -434,6 +801,7 @@ fn ideas_in_lines(
     let lines: Vec<&str> = body.lines().collect();
     let mut heading = String::new();
     let mut open_fence: Option<(usize, String)> = None;
+    let mut open_org_block: Option<(usize, String)> = None;
     let mut open_comment = None;
     let mut skip_next = false;
     let mut front_matter = lines.first().is_some_and(|l| l.trim() == "---")
@@ -466,6 +834,30 @@ fn ideas_in_lines(
             continue;
         }
         open_fence = None;
+        // A quoted Org block ends with its quote, like a quoted fence. Inside a skipped
+        // block nothing is read and no heading is set, as in a code fence; only the
+        // matching `#+END_` line closes it.
+        if let Some((open_depth, open)) = &open_org_block
+            && depth >= *open_depth
+        {
+            if depth == *open_depth
+                && let Some((false, name)) = org_block_marker(quoted)
+                && name == *open
+            {
+                open_org_block = None;
+            }
+            continue;
+        }
+        open_org_block = None;
+        if open_comment.is_none()
+            && let Some((opens, name)) = org_block_marker(quoted)
+        {
+            if opens && org_block_is_skipped(&name) {
+                open_org_block = Some((depth, name));
+            }
+            // A marker line itself is never an idea, whatever block it names.
+            continue;
+        }
         if open_comment.is_none()
             && let Some((marker, _)) = fence
         {
@@ -491,6 +883,14 @@ fn ideas_in_lines(
         // A heading inside a quote must not change the surrounding note's heading.
         if depth == 0
             && let Some(h) = heading_text(line)
+        {
+            heading = h.to_string();
+            continue;
+        }
+        // In Logseq every line is a block, so a heading is a list item: `- ## Ideas`,
+        // with its children indented under it. A tag like `- #work` is not a heading.
+        if depth == 0
+            && let Some(h) = after_list_marker(line).and_then(heading_text)
         {
             heading = h.to_string();
             continue;
@@ -531,6 +931,7 @@ fn ideas_in_lines(
         // dropped, like a checked box.
         let struck = item.is_some_and(|rest| {
             let text = rest.strip_prefix("[ ]").unwrap_or(rest).trim();
+            let text = logseq_open_task(text).unwrap_or(text);
             text.len() > 4
                 && text.starts_with("~~")
                 && text.ends_with("~~")
@@ -571,12 +972,13 @@ fn ideas_in_lines(
             if next_depth != depth
                 || next.is_empty()
                 || (depth > 0 && next.starts_with("[!"))
-                || (comments && (next.contains("%%") || next.contains("<!--")))
+                || (comments && comment_opener(next).is_some())
                 || heading_text(next).is_some()
                 || thematic_break(next)
                 || after_list_marker(next).is_some()
                 || logseq_property(next)
                 || logseq_planning(next)
+                || org_block_marker(next).is_some()
                 || code_fence(next).is_some()
                 || ideas::starts_like_idea(next)
             {
@@ -685,7 +1087,7 @@ mod tests {
 
         // A list item struck through whole was crossed out, like a checked box. One with only
         // some words struck is still open.
-        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n";
+        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n- STARTED ~~Build a weekly digest of finished tasks~~\n- WAIT ~~Get the signed contract back~~\n- IN-PROGRESS ~~Add a weekly digest~~\n";
         let items = lines_with_ideas(body, "markdown", "ideas.md", Local::now(), None);
         let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(
@@ -773,6 +1175,54 @@ mod tests {
             ]
         );
         assert_eq!(items[3].location, "notes.md:16");
+
+        // A `%%` or `<!--` inside inline code is shown as code, not read as a comment, so it
+        // hides neither the rest of its line nor the lines after it (#309). A comment outside
+        // the backticks on the same line is still hidden.
+        let body = "- [ ] Explain the `%%` comment syntax in the guide\n- [ ] Write the release notes for the beta\n- [ ] Strip `<!--` comments from the export\n- [ ] Build a tiny menu bar token meter\n- [ ] Explain `%%` in the guide %% later %%\n- [ ] Document `` `%%` `` in the guide %% later %%\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Explain the `%%` comment syntax in the guide",
+                "Write the release notes for the beta",
+                "Strip `<!--` comments from the export",
+                "Build a tiny menu bar token meter",
+                "Explain `%%` in the guide",
+                "Document `` `%%` `` in the guide",
+            ]
+        );
+
+        // Two literal backslashes do not escape the backtick after them, so the code span
+        // still opens and the balanced comment after it is removed, not left open over the
+        // next task. The same holds for the HTML marker.
+        let body = "- [ ] Keep \\\\`code` %% hidden `x` %% visible\n- [ ] Write the release notes for the beta\n- [ ] Keep \\\\`code` <!-- hidden `x` --> visible\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Keep \\\\`code` visible",
+                "Write the release notes for the beta",
+                "Keep \\\\`code` visible",
+                "Build a tiny menu bar token meter",
+            ]
+        );
+
+        // The same holds on a task's continuation line: a marker inside inline code there
+        // does not drop the continuation, while a real comment still ends it.
+        let body = "- [ ] Document the comment syntax in the guide\nExplain `%%` syntax in detail\n- [ ] Strip the HTML comments from the export\nExplain `<!--` syntax in detail\n- [ ] Write the release notes for the beta\n%% a real comment %%\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Document the comment syntax in the guide Explain `%%` syntax in detail",
+                "Strip the HTML comments from the export Explain `<!--` syntax in detail",
+                "Write the release notes for the beta",
+            ]
+        );
     }
 
     #[test]
@@ -805,7 +1255,7 @@ mod tests {
 
     #[test]
     fn logseq_task_markers_are_open_and_closed_tasks() {
-        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
+        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- WAIT Get the signed contract back from the client\n- STARTED Port the notes parser to Rust\n- IN-PROGRESS Add a weekly digest of finished tasks\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
         let items = lines_with_ideas(
             body,
             "markdown",
@@ -822,6 +1272,9 @@ mod tests {
                 "Record the demo video",
                 "Port the parser to Rust",
                 "Hear back about the API access",
+                "Get the signed contract back from the client",
+                "Port the notes parser to Rust",
+                "Add a weekly digest of finished tasks",
                 "TODO: plain marker line stays an idea line",
             ]
         );
@@ -974,6 +1427,23 @@ mod tests {
     }
 
     #[test]
+    fn logseq_heading_blocks_set_the_heading() {
+        // In Logseq a heading is a list item, with its children indented under it (#334).
+        let body = "- ## Ideas\n\t- Build a timer app that tracks pomodoros\n\t- Add a weekly digest of finished tasks\n- #work\n\t- Draw a chart of tokens used per night\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "(under \"Ideas\") Build a timer app that tracks pomodoros",
+                "(under \"Ideas\") Add a weekly digest of finished tasks",
+                // `- #work` is a tag, not a heading, so it does not change the heading.
+                "(under \"Ideas\") Draw a chart of tokens used per night",
+            ]
+        );
+    }
+
+    #[test]
     fn fenced_examples_do_not_become_ideas_or_extend_the_previous_one() {
         let cases = [
             "~~~~markdown\nIdea: example inside the tilde block\n```\nIdea: still in the tilde block\n~~~\nIdea: a short fence does not close the block\n~~~~ example\nIdea: a closing fence cannot have a language\n~~~~~",
@@ -991,6 +1461,27 @@ mod tests {
                 ["Idea: Add export settings", "Idea: Add a print layout"]
             );
         }
+
+        // Logseq writes Org blocks in Markdown pages (#338): nothing inside a comment or
+        // example block is read or sets a heading, and a quote marker under a task is
+        // not glued onto it.
+        let body = "- Old plan, kept for reference\n  #+BEGIN_COMMENT\n  TODO: Rewrite the scheduler in Go\n  #+END_COMMENT\n- Example for the docs\n  #+BEGIN_EXAMPLE\n  # TODO: replace this with the real install command\n  #+END_EXAMPLE\n- TODO Write the release notes for the beta\n  #+BEGIN_QUOTE\n  Keep it short\n  #+END_QUOTE\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(texts, ["Write the release notes for the beta"]);
+
+        // The other skipped blocks, in any case, end only at their matching `#+END_`
+        // line, and a stray marker is not glued onto the task above it either.
+        let body = "- [ ] Write the release notes for the beta\n#+END_QUOTE\n#+begin_src rust\nTODO: example code, not an idea\n#+END_EXAMPLE\n# Still code, not a heading\n#+End_Src\n#+BEGIN_QUERY\nTODO: a query, not an idea\n#+END_QUERY\n#+BEGIN_EXPORT html\nTODO: exported, not an idea\n#+END_EXPORT\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "notes.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Write the release notes for the beta",
+                "Build a tiny menu bar token meter",
+            ]
+        );
     }
 
     #[test]
@@ -1008,11 +1499,91 @@ mod tests {
             without_task_signs("Write 📅\u{fe0f} 2026-12-18 notes ⏳ 2026-12-20"),
             "Write notes"
         );
+        // A recognisable recurrence rule is dropped, wherever it sits.
+        assert_eq!(
+            without_task_signs("Write the weekly changelog 🔁 every week on Friday 📅 2026-12-18"),
+            "Write the weekly changelog"
+        );
+        assert_eq!(
+            without_task_signs("Back up the photo library 🔁 every month when done"),
+            "Back up the photo library"
+        );
+        assert_eq!(
+            without_task_signs(
+                "Water the plants 🔁 every 2 weeks on Tuesday, Thursday when done 📅 2026-12-18"
+            ),
+            "Water the plants"
+        );
+        assert_eq!(
+            without_task_signs("Pay the rent 🔁 every month on the last Friday"),
+            "Pay the rent"
+        );
+        // A weekday or month name as the unit is a rule too.
+        assert_eq!(
+            without_task_signs("Write the weekly changelog 🔁 every Monday 📅 2026-12-18"),
+            "Write the weekly changelog"
+        );
+        assert_eq!(
+            without_task_signs("Renew the domain 🔁 every January when done"),
+            "Renew the domain"
+        );
+        assert_eq!(
+            without_task_signs("File the annual report 🔁 every January 15th #admin"),
+            "File the annual report #admin"
+        );
+        // A sign after a rule is dropped on its own; a tag or plain text after it stays.
+        assert_eq!(
+            without_task_signs("Back up the photo library 🔁 every month 🏁 delete"),
+            "Back up the photo library"
+        );
+        assert_eq!(
+            without_task_signs("Back up the photo library 🔁 every month #home"),
+            "Back up the photo library #home"
+        );
+        // A `🔁` with no recognisable rule after it is prose and stays, with its text.
+        assert_eq!(
+            without_task_signs("Add a 🔁 repeat button to the player"),
+            "Add a 🔁 repeat button to the player"
+        );
+        assert_eq!(without_task_signs("Add a 🔁 button"), "Add a 🔁 button");
+        assert_eq!(
+            without_task_signs("Repeat 🔁 every banana"),
+            "Repeat 🔁 every banana"
+        );
         // A date sign with no date after it, or a date with extra digits, stays.
         assert_eq!(without_task_signs("Write 📅 soon"), "Write 📅 soon");
         assert_eq!(
             without_task_signs("Write 📅 2026-12-181"),
             "Write 📅 2026-12-181"
+        );
+        assert_eq!(
+            without_task_signs("Publish the beta build 🆔 beta1"),
+            "Publish the beta build"
+        );
+        assert_eq!(
+            without_task_signs("Announce the beta on the blog ⛔ beta1"),
+            "Announce the beta on the blog"
+        );
+        assert_eq!(
+            without_task_signs("Email the beta testers ⛔ beta-1,blog_2 🏁 delete"),
+            "Email the beta testers"
+        );
+        assert_eq!(without_task_signs("Tidy the desk 🏁 keep"), "Tidy the desk");
+        // An id or done sign with no value after it stays.
+        assert_eq!(without_task_signs("Write 🆔"), "Write 🆔");
+        assert_eq!(without_task_signs("Write 🏁 later"), "Write 🏁 later");
+        assert_eq!(
+            without_task_signs("Draft the launch post [due:: 2026-12-18] [priority:: high]"),
+            "Draft the launch post"
+        );
+        assert_eq!(
+            without_task_signs("Clean up the inbox (repeat:: every day)"),
+            "Clean up the inbox"
+        );
+        // Brackets that are not a Dataview field stay.
+        assert_eq!(
+            without_task_signs("Read [draft] notes on [[Page]] (see the Foo::bar docs)"),
+            "Read [draft] notes on [[Page]] (see the Foo::bar docs)"
         );
         // The continuation line of a task is cleaned too.
         let body =
