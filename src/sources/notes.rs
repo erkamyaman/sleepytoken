@@ -18,6 +18,7 @@ const DEFAULT_DIRS: &[&str] = &[
     "~/Obsidian",
     "~/Documents/Obsidian",
     "~/Library/Mobile Documents/iCloud~md~obsidian/Documents",
+    "~/Library/Mobile Documents/iCloud~com~logseq~logseq/Documents",
     "~/Documents/logseq",
     "~/logseq",
     "~/Library/Application Support/Claude/side-session-notes",
@@ -31,6 +32,23 @@ const REPO_NOTE_FILES: &[&str] = &[
     "NOTES.md",
     "PLAN.md",
 ];
+
+/// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is
+/// set, so its project folders follow it, as the session folders do.
+fn claude_projects_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    util::expand(&crate::agents::moved_home("~/.claude/projects", env))
+}
+
+/// The `memory` folder of each Claude project, wherever Claude keeps its files.
+fn claude_memory_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let Ok(projects) = std::fs::read_dir(claude_projects_dir(env)) else {
+        return Vec::new();
+    };
+    projects
+        .flatten()
+        .map(|p| p.path().join("memory"))
+        .collect()
+}
 
 fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = cfg
@@ -46,11 +64,7 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
                 &config_dir.join("obsidian/obsidian.json"),
             ));
         }
-        if let Ok(projects) = std::fs::read_dir(util::home().join(".claude/projects")) {
-            for p in projects.flatten() {
-                dirs.push(p.path().join("memory"));
-            }
-        }
+        dirs.extend(claude_memory_dirs(|key| std::env::var(key).ok()));
     }
     dirs.retain(|d| d.is_dir());
     dirs.sort();
@@ -59,6 +73,16 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
     dirs
+}
+
+/// Single Markdown files listed by name in `sources.markdown`, as `sources.org` takes them.
+fn note_files(cfg: &Config) -> Vec<PathBuf> {
+    cfg.sources
+        .markdown
+        .iter()
+        .map(|d| util::expand(d))
+        .filter(|p| p.is_file() && is_markdown(p))
+        .collect()
 }
 
 fn obsidian_vault_dirs(registry: &Path) -> Vec<PathBuf> {
@@ -88,42 +112,183 @@ fn is_markdown(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
-fn obsidian_templates_dir(vault: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(vault.join(".obsidian/templates.json")).ok()?;
+fn templates_dir_from(vault: &Path, settings: &Path, key: &str) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(settings).ok()?;
     let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let folder = parsed
-        .get("folder")?
-        .as_str()?
-        .trim()
-        .trim_matches(['/', '\\']);
+    let folder = parsed.get(key)?.as_str()?.trim().trim_matches(['/', '\\']);
     if folder.is_empty() {
         return None;
     }
     Some(vault.join(folder))
 }
 
+/// Template folders of both Obsidian's core Templates plugin and the Templater plugin, so
+/// placeholders like `<% tp.file.title %>` are not read as ideas (#313).
+fn obsidian_templates_dirs(vault: &Path) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = [
+        templates_dir_from(vault, &vault.join(".obsidian/templates.json"), "folder"),
+        templates_dir_from(
+            vault,
+            &vault.join(".obsidian/plugins/templater-obsidian/data.json"),
+            "templates_folder",
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    dirs.dedup();
+    dirs
+}
+
+/// The Daily notes template file named in `.obsidian/daily-notes.json`. Obsidian stores the
+/// vault-relative path without `.md`, and the file need not sit in the Templates folder.
+fn obsidian_daily_template_file(vault: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(vault.join(".obsidian/daily-notes.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let template = parsed
+        .get("template")?
+        .as_str()?
+        .trim()
+        .trim_matches(['/', '\\']);
+    if template.is_empty() {
+        return None;
+    }
+    Some(vault.join(format!("{template}.md")))
+}
+
+/// Whether `path` is the daily-notes template file. The name in `daily-notes.json` may differ
+/// in case from the file on disk (`meta/daily template` for `Meta/Daily template.md`), so an
+/// exact path comparison would let the template through. Compare canonical paths where both
+/// sides resolve — that also catches a link to the template — and fall back to a
+/// case-insensitive comparison when one side does not resolve, as a differently cased name
+/// does not on a case-sensitive disk. Two distinct files that differ only in case both resolve
+/// to different canonical paths, so the non-template one is still read.
+fn is_daily_template_file(path: &Path, template: &Path) -> bool {
+    let same_name_ignoring_case = {
+        let mut path_parts = path.components();
+        let mut template_parts = template.components();
+        loop {
+            match (path_parts.next(), template_parts.next()) {
+                (None, None) => break true,
+                (Some(a), Some(b)) => {
+                    let (a, b) = (a.as_os_str(), b.as_os_str());
+                    let equal = match (a.to_str(), b.to_str()) {
+                        (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                        _ => a == b,
+                    };
+                    if !equal {
+                        break false;
+                    }
+                }
+                _ => break false,
+            }
+        }
+    };
+    // Only a Markdown file can be collected as a note, so only those need the canonical
+    // comparison when the names differ by more than case.
+    if !same_name_ignoring_case && !is_markdown(path) {
+        return false;
+    }
+    match (std::fs::canonicalize(path), std::fs::canonicalize(template)) {
+        (Ok(path), Ok(template)) => {
+            path == template || (same_name_ignoring_case && same_file(&path, &template))
+        }
+        _ => same_name_ignoring_case,
+    }
+}
+
+/// Whether two canonical paths name the same file even when their spelling differs in case,
+/// as canonicalisation may keep the requested case on a case-insensitive disk.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_file(a: &Path, b: &Path) -> bool {
+    // Distinct files differing only in case cannot sit side by side on the usual
+    // case-insensitive disks here, so a case-insensitive match is the same file.
+    a.to_str()
+        .zip(b.to_str())
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
 pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
     let max_age = (cfg.days() * 8).max(60);
     let mut files: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for dir in note_dirs(cfg) {
-        let mut skipped_templates: Vec<PathBuf> =
-            obsidian_templates_dir(&dir).into_iter().collect();
+        let mut skipped_templates: Vec<PathBuf> = obsidian_templates_dirs(&dir);
+        let mut skipped_template_files: Vec<PathBuf> =
+            obsidian_daily_template_file(&dir).into_iter().collect();
+        // Within one folder, a subfolder reached through several links (or a link back up
+        // the tree) is walked once, as in the Org source. Each configured folder keeps its
+        // own depth allowance. Remember the shallowest depth each folder was walked at: a
+        // folder first reached near the depth limit had its contents truncated, so a later,
+        // shallower route to it must be walked again or notes below it are lost.
+        let mut visited: std::collections::HashMap<PathBuf, usize> =
+            std::collections::HashMap::new();
         for entry in WalkDir::new(&dir)
             .max_depth(6)
+            .follow_links(true)
+            // Sorted, so which route reaches a folder first (and which spelling of a
+            // linked note is kept) does not depend on filesystem entry order.
+            .sort_by_file_name()
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
+                // Exclusions apply to where a link points, not only to its spelling:
+                // `alias -> Templates` (or a hidden folder, `node_modules`, Logseq's
+                // internal folder) must not smuggle excluded notes back in.
+                let real = e
+                    .file_type()
+                    .is_dir()
+                    .then(|| std::fs::canonicalize(e.path()).ok())
+                    .flatten();
+                let target_name = real
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|n| n.to_string_lossy());
                 // The graph itself can be named logseq too. Only its internal folder holds backups.
-                if name == "logseq"
-                    && e.file_type().is_dir()
+                if e.file_type().is_dir()
                     && e.path().join("config.edn").is_file()
+                    && (name == "logseq" || target_name.as_deref() == Some("logseq"))
                 {
                     return false;
                 }
                 if e.file_type().is_dir()
-                    && skipped_templates
-                        .iter()
-                        .any(|tpl| e.path() == tpl || e.path().starts_with(tpl))
+                    && skipped_templates.iter().any(|tpl| {
+                        e.path() == tpl
+                            || e.path().starts_with(tpl)
+                            || real.as_deref().is_some_and(|real| {
+                                let tpl =
+                                    std::fs::canonicalize(tpl).unwrap_or_else(|_| tpl.clone());
+                                real == tpl || real.starts_with(&tpl)
+                            })
+                    })
+                {
+                    return false;
+                }
+                // A link straight into a nested vault's templates folder, reached before
+                // that vault itself was walked and its templates registered above.
+                if e.depth() > 0
+                    && e.path_is_symlink()
+                    && let Some(real) = &real
+                    && real.ancestors().skip(1).any(|vault| {
+                        obsidian_templates_dirs(vault).into_iter().any(|tpl| {
+                            let tpl = std::fs::canonicalize(&tpl).unwrap_or(tpl);
+                            real == &tpl || real.starts_with(&tpl)
+                        })
+                    })
+                {
+                    return false;
+                }
+                if skipped_template_files
+                    .iter()
+                    .any(|tpl| is_daily_template_file(e.path(), tpl))
                 {
                     return false;
                 }
@@ -134,15 +299,29 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
                         .iter()
                         .any(|m| e.path().join(m).exists())
                         || (e.path().join(".git").exists() && !is_obsidian));
-                let keep =
-                    !(name.starts_with('.') && e.depth() > 0) && name != "node_modules" && !project;
-                if keep
-                    && e.depth() > 0
-                    && e.file_type().is_dir()
-                    && is_obsidian
-                    && let Some(tpl) = obsidian_templates_dir(e.path())
-                {
-                    skipped_templates.push(tpl);
+                let target_excluded = e.depth() > 0
+                    && target_name
+                        .as_deref()
+                        .is_some_and(|target| target.starts_with('.') || target == "node_modules");
+                let keep = !(name.starts_with('.') && e.depth() > 0)
+                    && name != "node_modules"
+                    && !target_excluded
+                    && !project;
+                if keep && e.file_type().is_dir() {
+                    let real = real.unwrap_or_else(|| e.path().into());
+                    // Skip only if an earlier walk had at least as much depth left; a
+                    // shallower route re-walks (files are de-duplicated below). Each
+                    // re-walk is strictly shallower, so link cycles still terminate.
+                    if visited.get(&real).is_some_and(|&depth| depth <= e.depth()) {
+                        return false;
+                    }
+                    visited.insert(real, e.depth());
+                }
+                if keep && e.depth() > 0 && e.file_type().is_dir() && is_obsidian {
+                    skipped_templates.extend(obsidian_templates_dirs(e.path()));
+                    if let Some(tpl) = obsidian_daily_template_file(e.path()) {
+                        skipped_template_files.push(tpl);
+                    }
                 }
                 keep
             })
@@ -152,6 +331,11 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             if is_markdown(p) && util::modified_within(p, max_age) {
                 files.push((p.to_path_buf(), None));
             }
+        }
+    }
+    for file in note_files(cfg) {
+        if util::modified_within(&file, max_age) {
+            files.push((file, None));
         }
     }
     for repo in repos {
@@ -172,7 +356,26 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
         }
     }
     files.sort();
-    files.dedup_by(|a, b| a.0 == b.0);
+    // A file listed by name and also found in a listed folder is read once. When one of the
+    // entries carries its repo, the surviving entry keeps it, so the file's tasks keep their
+    // repo whichever spelling was found first.
+    let mut seen: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    let mut deduped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    for (path, repo) in files {
+        let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        match seen.get(&key) {
+            Some(&at) => {
+                if deduped[at].1.is_none() {
+                    deduped[at].1 = repo;
+                }
+            }
+            None => {
+                seen.insert(key, deduped.len());
+                deduped.push((path, repo));
+            }
+        }
+    }
+    let files = deduped;
     let mut items = Vec::new();
     for (path, repo) in &files {
         let Some(body) = util::read_text(path, 2 * 1024 * 1024) else {
@@ -406,6 +609,33 @@ mod tests {
     }
 
     #[test]
+    fn memory_folders_follow_claude_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("claude-config");
+        for project in ["-work-app", "-other-app"] {
+            std::fs::create_dir_all(config.join("projects").join(project).join("memory")).unwrap();
+        }
+        // A trailing slash on the moved home does not double up.
+        let moved = format!("{}/", config.display());
+        let env = |key: &str| (key == "CLAUDE_CONFIG_DIR").then(|| moved.clone());
+        assert_eq!(claude_projects_dir(env), config.join("projects"));
+        let mut dirs = claude_memory_dirs(env);
+        dirs.sort();
+        assert_eq!(
+            dirs,
+            [
+                config.join("projects/-other-app/memory"),
+                config.join("projects/-work-app/memory"),
+            ]
+        );
+        // Unset or blank, the usual folder.
+        let usual = util::home().join(".claude/projects");
+        assert_eq!(claude_projects_dir(|_| None), usual);
+        assert_eq!(claude_projects_dir(|_| Some(" ".into())), usual);
+        assert_eq!(claude_projects_dir(|_| Some("".into())), usual);
+    }
+
+    #[test]
     fn one_folder_under_two_names_is_read_once() {
         let tmp = tempfile::tempdir().unwrap();
         let notes = tmp.path().join("notes");
@@ -441,6 +671,78 @@ mod tests {
     }
 
     #[test]
+    fn linked_subfolder_is_read_once_and_a_link_back_up_does_not_loop() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let work = tmp.path().join("work-notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(
+            notes.join("todo.md"),
+            "- [ ] Write the release notes for the beta\n",
+        )
+        .unwrap();
+        std::fs::write(
+            work.join("ideas.md"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        if !link_dir(&work, &notes.join("work")) {
+            return;
+        }
+        // The same folder under a second name, and a link back up to the notes folder:
+        // neither may make a note be read twice (or the walk loop).
+        link_dir(&work, &notes.join("work-again"));
+        link_dir(&notes, &notes.join("up"));
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (2, 2));
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert!(texts.iter().any(|t| t.contains("release notes")));
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|t| t.contains("menu bar token meter"))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn folder_first_reached_at_the_depth_limit_is_rewalked_via_a_shallow_link() {
+        let tmp = tempfile::tempdir().unwrap();
+        let notes = tmp.path().join("notes");
+        let shared = tmp.path().join("shared-notes");
+        std::fs::create_dir_all(shared.join("sub")).unwrap();
+        std::fs::write(
+            shared.join("sub/ideas.md"),
+            "- [ ] Build a tiny menu bar token meter\n",
+        )
+        .unwrap();
+        // The deep route puts the shared folder at depth 6, where the walk stops, so its
+        // subfolder is never entered from there. Named to sort before the shallow link
+        // below, so it is the route taken first.
+        let deep = notes.join("a/b/c/d/e");
+        std::fs::create_dir_all(&deep).unwrap();
+        if !link_dir(&shared, &deep.join("deep-link")) {
+            return;
+        }
+        link_dir(&shared, &notes.join("z-shared"));
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            notes.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("menu bar token meter"));
+    }
+
+    #[test]
     fn logseq_backups_do_not_count_as_notes() {
         let tmp = tempfile::tempdir().unwrap();
         let graph = tmp.path().join("logseq");
@@ -461,6 +763,15 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!((items.len(), files), (1, 1));
         assert_eq!(items[0].location, format!("{}:1", util::tilde(&page)));
+    }
+
+    #[test]
+    fn default_dirs_include_logseq_icloud_graphs() {
+        let logseq_icloud = "~/Library/Mobile Documents/iCloud~com~logseq~logseq/Documents";
+        assert!(
+            DEFAULT_DIRS.contains(&logseq_icloud),
+            "DEFAULT_DIRS is missing the Logseq iCloud folder {logseq_icloud}"
+        );
     }
 
     #[test]
@@ -528,6 +839,236 @@ mod tests {
     }
 
     #[test]
+    fn links_into_excluded_folders_do_not_smuggle_notes_back_in() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        for dir in [
+            ".obsidian",
+            "Templates",
+            ".hidden",
+            "node_modules/pkg",
+            "logseq/bak",
+        ] {
+            std::fs::create_dir_all(vault.join(dir)).unwrap();
+        }
+        std::fs::write(
+            vault.join(".obsidian/templates.json"),
+            r#"{"folder":"Templates"}"#,
+        )
+        .unwrap();
+        std::fs::write(vault.join("logseq/config.edn"), "").unwrap();
+        for note in [
+            "Templates/Daily.md",
+            ".hidden/secret.md",
+            "node_modules/pkg/readme.md",
+            "logseq/bak/backup.md",
+        ] {
+            std::fs::write(
+                vault.join(note),
+                "- [ ] Excluded note that must stay excluded\n",
+            )
+            .unwrap();
+        }
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+        // Differently named links into each excluded folder.
+        for (target, link) in [
+            ("Templates", "alias-templates"),
+            (".hidden", "alias-hidden"),
+            ("node_modules", "alias-modules"),
+            ("logseq", "alias-logseq"),
+        ] {
+            if !link_dir(&vault.join(target), &vault.join(link)) {
+                return;
+            }
+        }
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn a_linked_repository_note_keeps_its_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Named so the notes-folder spelling sorts before the repository one.
+        let notes = tmp.path().join("a-notes");
+        let repo = tmp.path().join("z-repo");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::write(
+            repo.join("TODO.md"),
+            "- [ ] Write the import script for old notes\n",
+        )
+        .unwrap();
+        if !link_dir(&repo.join("TODO.md"), &notes.join("linked.md")) {
+            return;
+        }
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(notes.display().to_string());
+        let (items, files) = markdown(&cfg, std::slice::from_ref(&repo));
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].repo.as_deref(), Some(repo.as_path()));
+    }
+
+    #[test]
+    fn obsidian_daily_notes_template_outside_templates_folder_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Meta")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"Daily","template":"Meta/Daily template"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Meta/Daily template.md"),
+            "# {{date}}\n- [ ] Review the inbox and plan the day\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn obsidian_daily_notes_template_with_differently_cased_name_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Meta")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"Daily","template":"meta/daily template"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Meta/Daily template.md"),
+            "# {{date}}\n- [ ] Review the inbox and plan the day\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(vault.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn obsidian_daily_notes_template_in_nested_vault_is_skipped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Obsidian");
+        let vault = root.join("Work");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        std::fs::create_dir_all(vault.join("Meta")).unwrap();
+        std::fs::write(
+            vault.join(".obsidian/daily-notes.json"),
+            r#"{"folder":"Daily","template":"Meta/Daily template"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("Meta/Daily template.md"),
+            "# {{date}}\n- [ ] {{title}} follow-up\n",
+        )
+        .unwrap();
+        std::fs::write(
+            vault.join("ideas.md"),
+            "- [ ] Ship a lightweight SQLite viewer\n",
+        )
+        .unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.markdown.push(root.display().to_string());
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("SQLite viewer"));
+    }
+
+    #[test]
+    fn daily_template_match_does_not_conflate_distinct_files_differing_only_in_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let template = tmp.path().join("meta/daily template.md");
+        let other = tmp.path().join("Meta/Daily template.md");
+        std::fs::create_dir_all(template.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+        std::fs::write(&template, "template\n").unwrap();
+        std::fs::write(&other, "a real note\n").unwrap();
+        // On a case-insensitive disk both names are the one file, so there is nothing to tell apart.
+        if std::fs::canonicalize(&template).unwrap() != std::fs::canonicalize(&other).unwrap() {
+            assert!(is_daily_template_file(&template, &template));
+            assert!(!is_daily_template_file(&other, &template));
+        }
+    }
+
+    #[test]
+    fn obsidian_daily_template_file_ignores_missing_empty_and_bad_config() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+        std::fs::create_dir_all(vault.join(".obsidian")).unwrap();
+        assert_eq!(obsidian_daily_template_file(&vault), None);
+        for config in [r#"{"template":""}"#, "not json"] {
+            std::fs::write(vault.join(".obsidian/daily-notes.json"), config).unwrap();
+            assert_eq!(obsidian_daily_template_file(&vault), None);
+        }
+    }
+
+    #[test]
+    fn templater_templates_folder_is_skipped() {
+        // Both when the vault itself is walked and when it is found below the walked folder.
+        for nested in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let walked = tmp.path().join("walked");
+            let vault = if nested {
+                walked.join("vault")
+            } else {
+                walked.clone()
+            };
+            std::fs::create_dir_all(vault.join(".obsidian/plugins/templater-obsidian")).unwrap();
+            std::fs::create_dir_all(vault.join("Meta/Templates")).unwrap();
+            std::fs::write(
+                vault.join(".obsidian/plugins/templater-obsidian/data.json"),
+                r#"{"templates_folder":"Meta/Templates"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                vault.join("Meta/Templates/Daily.md"),
+                "# <% tp.date.now() %>\n- [ ] <% tp.file.title %> follow-up\n",
+            )
+            .unwrap();
+            std::fs::write(
+                vault.join("ideas.md"),
+                "- [ ] Ship a lightweight SQLite viewer\n",
+            )
+            .unwrap();
+
+            let mut cfg = Config::default();
+            cfg.sources.markdown.push(walked.display().to_string());
+            let (items, files) = markdown(&cfg, &[]);
+            assert_eq!((items.len(), files), (1, 1), "nested={nested}");
+            assert!(items[0].text.contains("SQLite viewer"));
+        }
+    }
+
+    #[test]
     fn markdown_extensions_ignore_case() {
         for name in ["a.md", "b.markdown", "C.MD", "d.Markdown"] {
             assert!(is_markdown(Path::new(name)), "{name}");
@@ -565,6 +1106,30 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!(files, 3);
         assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn a_single_markdown_file_listed_in_sources_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plans = tmp.path().join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let todo = plans.join("TODO.md");
+        std::fs::write(&todo, "- [ ] Write the release notes for the beta\n").unwrap();
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            todo.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("release notes"));
+        assert_eq!(items[0].location, format!("{}:1", util::tilde(&todo)));
+
+        // Listed by name and also found in its repo, the file is still read once, and its
+        // tasks keep the repo.
+        let (items, files) = markdown(&cfg, std::slice::from_ref(&plans));
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].repo.as_deref(), Some(plans.as_path()));
     }
 
     #[test]
