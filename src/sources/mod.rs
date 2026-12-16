@@ -341,7 +341,7 @@ fn without_priority(task: &str) -> &str {
 /// on Friday`, `every month when done`, `every Monday`). They are metadata the plugin keeps at the end of the line, not
 /// part of the idea, and they change each time the task is rescheduled. Any other emoji,
 /// a sign with no value after it, a `🔁` with no recognisable rule after it (as in `Add a 🔁
-/// repeat button`), whatever follows a rule, and brackets that are not a Dataview field stay. The
+/// repeat button`), a tag or text after a rule, and brackets that are not a Dataview field stay. The
 /// same fields in Dataview format, as `[due:: 2026-12-18]` or `(repeat:: every day)`, go too.
 fn without_task_signs(text: &str) -> Cow<'_, str> {
     const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
@@ -1531,10 +1531,10 @@ mod tests {
             without_task_signs("File the annual report 🔁 every January 15th #admin"),
             "File the annual report #admin"
         );
-        // Whatever follows a rule stays: an unhandled sign, a tag, or plain text.
+        // A sign after a rule is dropped on its own; a tag or plain text after it stays.
         assert_eq!(
             without_task_signs("Back up the photo library 🔁 every month 🏁 delete"),
-            "Back up the photo library 🏁 delete"
+            "Back up the photo library"
         );
         assert_eq!(
             without_task_signs("Back up the photo library 🔁 every month #home"),
