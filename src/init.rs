@@ -222,7 +222,8 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     if !force {
         let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -233,10 +234,14 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
                     util::tilde(path)
                 );
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                return Err(err).with_context(|| format!("writing {}", path.display()));
+            }
         };
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         return Ok(());
     }
 
@@ -250,9 +255,15 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
         std::process::id()
     ));
     let write_res = (|| -> Result<()> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -261,7 +272,7 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     }
     if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
+        return Err(err).with_context(|| format!("writing {}", path.display()));
     }
     Ok(())
 }
@@ -472,12 +483,24 @@ fn format_show_with(
             if let Some(r) = over.reserve_percent {
                 notes.push(format!("reserve {r}%"));
             }
+            // A command that cannot be found never runs, so mark it like a missing folder
+            // (#321): `agents::all` already leaves such an agent's `path` empty.
+            let mut command_not_found = None;
             match over.command.as_deref() {
                 Some([]) if agents::is_builtin(name) => {
                     notes.push("empty command, the default is used".to_string());
                 }
                 Some([]) | None => {}
-                Some(_) => notes.push("custom command".to_string()),
+                Some(cmd) => {
+                    notes.push("custom command".to_string());
+                    if agents
+                        .iter()
+                        .find(|a| &a.name == name)
+                        .is_some_and(|a| a.path.is_none())
+                    {
+                        command_not_found = cmd.first().cloned();
+                    }
+                }
             }
             if let Some(sessions) = &over.sessions
                 && !sessions.is_empty()
@@ -485,12 +508,16 @@ fn format_show_with(
                 notes.push(format!("sessions: {}", sessions.join(", ")));
             }
             let mut invalid_patterns = Vec::new();
+            let mut empty_pattern = false;
             if let Some(patterns) = &over.limit_patterns
                 && !patterns.is_empty()
             {
                 notes.push(format!("{} limit pattern(s)", patterns.len()));
                 for pat in patterns {
-                    if regex::Regex::new(pat).is_err() {
+                    // `agents::apply` leaves these out: they would match every reply.
+                    if pat.trim().is_empty() {
+                        empty_pattern = true;
+                    } else if regex::Regex::new(pat).is_err() {
                         invalid_patterns.push(pat.as_str());
                     }
                 }
@@ -518,8 +545,14 @@ fn format_show_with(
                     "(not used: {name} reports no percent left)"
                 )));
             }
+            if let Some(bin) = command_not_found {
+                shown.push(ui::amber(&format!("({bin} not found)")));
+            }
             for pat in invalid_patterns {
                 shown.push(ui::amber(&format!("(not a valid regex: {pat})")));
+            }
+            if empty_pattern {
+                shown.push(ui::amber("(empty pattern, ignored)"));
             }
             if ignored {
                 shown.push(ui::amber("(unknown agent, no command)"));
@@ -851,7 +884,45 @@ command = ["my-agent", "--prompt", "{prompt}"]
             line("gemini").ends_with("reserve 10% (not used: gemini reports no percent left)"),
             "{out}"
         );
-        assert!(line("my-agent").ends_with("custom command"), "{out}");
+        // Whether `my-agent` is on this machine's PATH decides the not-found note (#321),
+        // which the next test checks with paths it controls.
+        assert!(line("my-agent").contains("custom command"), "{out}");
+        assert!(!line("my-agent").contains("unknown agent"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_a_custom_command_that_is_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("my-agent");
+        std::fs::write(&exe, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = tmp.path().join("my-agnet");
+        let mut cfg = Config::default();
+        for (name, bin) in [("mine", &missing), ("found", &exe)] {
+            cfg.agents.insert(
+                name.to_string(),
+                crate::config::AgentOverride {
+                    command: Some(vec![bin.display().to_string(), "{prompt}".to_string()]),
+                    ..Default::default()
+                },
+            );
+        }
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("mine").ends_with(&format!("custom command ({} not found)", missing.display())),
+            "{out}"
+        );
+        assert!(line("found").ends_with("custom command"), "{out}");
     }
 
     #[test]
@@ -913,6 +984,25 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
     }
 
     #[test]
+    fn format_show_marks_empty_limit_patterns_as_ignored() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.fake]
+command = ["sh", "-c", "echo hi", "{prompt}"]
+limit_patterns = ["", "out of tokens"]
+"#,
+        )
+        .unwrap();
+        let out = show(&cfg, None).unwrap();
+        let fake_line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("fake"))
+            .expect("fake line");
+        assert!(fake_line.contains("(empty pattern, ignored)"), "{out}");
+        assert!(!fake_line.contains("(not a valid regex"), "{out}");
+    }
+
+    #[test]
     fn reserve_answer_takes_a_percent_sign() {
         // The question says `%`, so `20%` is an answer like `20`.
         assert_eq!(reserve_answer("20").unwrap(), 20.0);
@@ -960,6 +1050,35 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
 
         assert!(run_init(&path, true, false).is_err());
         run_init(&path, true, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_init_names_the_path_it_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let path = locked.join("config.toml");
+        let err = run_init(&path, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("writing {}", path.display())),
+            "{shown}"
+        );
+
+        let nested = locked.join("sub").join("config.toml");
+        let err = run_init(&nested, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("creating {}", locked.join("sub").display())),
+            "{shown}"
+        );
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
