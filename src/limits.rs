@@ -453,6 +453,11 @@ mod tests {
             "You exceeded your current quota, please check your plan and billing details."
         ));
         assert!(!hits("aider", "Applied edit to src/main.rs"));
+        // A reply that mentions the words mid-line is not a limit (#532)
+        assert!(!hits(
+            "aider",
+            "The checkout now warns about insufficient credits before paying. Tests pass."
+        ), "The checkout now warns about insufficient credits before paying. Tests pass.");
     }
 
     #[test]
@@ -470,6 +475,11 @@ mod tests {
         // Amp
         assert!(hits("amp", "You have used up your usage balance"));
         assert!(!hits("goose", "Wrote 3 files"));
+        // A reply that mentions the words mid-line is not a limit (#532)
+        assert!(!hits(
+            "goose",
+            "The billing page now shows a Credits exhausted banner. Tests pass."
+        ), "The billing page now shows a Credits exhausted banner. Tests pass.");
     }
 
     #[test]
