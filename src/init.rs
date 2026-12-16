@@ -222,7 +222,8 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     if !force {
         let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -233,10 +234,14 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
                     util::tilde(path)
                 );
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                return Err(err).with_context(|| format!("writing {}", path.display()));
+            }
         };
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         return Ok(());
     }
 
@@ -250,9 +255,15 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
         std::process::id()
     ));
     let write_res = (|| -> Result<()> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -261,7 +272,7 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     }
     if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
+        return Err(err).with_context(|| format!("writing {}", path.display()));
     }
     Ok(())
 }
@@ -485,12 +496,16 @@ fn format_show_with(
                 notes.push(format!("sessions: {}", sessions.join(", ")));
             }
             let mut invalid_patterns = Vec::new();
+            let mut empty_pattern = false;
             if let Some(patterns) = &over.limit_patterns
                 && !patterns.is_empty()
             {
                 notes.push(format!("{} limit pattern(s)", patterns.len()));
                 for pat in patterns {
-                    if regex::Regex::new(pat).is_err() {
+                    // `agents::apply` leaves these out: they would match every reply.
+                    if pat.trim().is_empty() {
+                        empty_pattern = true;
+                    } else if regex::Regex::new(pat).is_err() {
                         invalid_patterns.push(pat.as_str());
                     }
                 }
@@ -505,6 +520,9 @@ fn format_show_with(
             }
             for pat in invalid_patterns {
                 shown.push(ui::amber(&format!("(not a valid regex: {pat})")));
+            }
+            if empty_pattern {
+                shown.push(ui::amber("(empty pattern, ignored)"));
             }
             if ignored {
                 shown.push(ui::amber("(unknown agent, no command)"));
@@ -862,6 +880,25 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
     }
 
     #[test]
+    fn format_show_marks_empty_limit_patterns_as_ignored() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.fake]
+command = ["sh", "-c", "echo hi", "{prompt}"]
+limit_patterns = ["", "out of tokens"]
+"#,
+        )
+        .unwrap();
+        let out = show(&cfg, None).unwrap();
+        let fake_line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("fake"))
+            .expect("fake line");
+        assert!(fake_line.contains("(empty pattern, ignored)"), "{out}");
+        assert!(!fake_line.contains("(not a valid regex"), "{out}");
+    }
+
+    #[test]
     fn reserve_answer_takes_a_percent_sign() {
         // The question says `%`, so `20%` is an answer like `20`.
         assert_eq!(reserve_answer("20").unwrap(), 20.0);
@@ -909,6 +946,35 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
 
         assert!(run_init(&path, true, false).is_err());
         run_init(&path, true, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_init_names_the_path_it_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let path = locked.join("config.toml");
+        let err = run_init(&path, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("writing {}", path.display())),
+            "{shown}"
+        );
+
+        let nested = locked.join("sub").join("config.toml");
+        let err = run_init(&nested, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("creating {}", locked.join("sub").display())),
+            "{shown}"
+        );
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
