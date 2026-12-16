@@ -157,6 +157,8 @@ const BUILTINS: &[Builtin] = &[
             "--allow-all-tools",
             "--deny-tool",
             "shell(git push)",
+            "--deny-tool",
+            "shell(gh)",
         ],
         limits: &[
             r"(?i)hit the rate limit for this model",
@@ -256,7 +258,7 @@ pub fn usage_kind(name: &str) -> UsageKind {
 /// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` and Codex in `$CODEX_HOME` when those
 /// are set, instead of `~/.claude` and `~/.codex`, and goose and OpenCode keep theirs in
 /// `$XDG_DATA_HOME` instead of `~/.local/share`: a session folder follows them.
-fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
+pub(crate) fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
     for (home, key) in [
         ("~/.claude", "CLAUDE_CONFIG_DIR"),
         ("~/.codex", "CODEX_HOME"),
@@ -348,7 +350,10 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
         agent.command = cmd.clone();
     }
     if let Some(p) = &over.limit_patterns {
-        agent.limit_patterns.extend(p.iter().cloned());
+        // An empty pattern matches any reply, so it would count every run as a usage limit.
+        agent
+            .limit_patterns
+            .extend(p.iter().filter(|pat| !pat.trim().is_empty()).cloned());
     }
     if let Some(dirs) = &over.sessions {
         agent.sessions = dirs
@@ -414,6 +419,19 @@ mod tests {
     }
 
     #[test]
+    fn empty_limit_patterns_are_left_out() {
+        // An empty pattern matches every reply, so it would make every run look like a
+        // usage limit (#326).
+        let cfg: Config = toml::from_str(
+            "[agents.mine]\ncommand = [\"/bin/echo\"]\nlimit_patterns = [\"\", \"  \", \"out of juice\"]\n",
+        )
+        .unwrap();
+        let agents = all(&cfg);
+        let mine = agents.iter().find(|a| a.name == "mine").unwrap();
+        assert_eq!(mine.limit_patterns, ["out of juice"]);
+    }
+
+    #[test]
     fn an_empty_command_keeps_a_builtin_agents_own() {
         let cfg: Config = toml::from_str(
             "[agents.codex]\ncommand = []\nreserve_percent = 20\n[agents.mine]\ncommand = []\n",
@@ -457,6 +475,13 @@ command = ["/bin/echo"]
         assert!(argv.contains(&"accept-edits".to_string()));
         assert!(argv.contains(&"--sandbox".to_string()));
         assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
+        let copilot = agents.iter().find(|a| a.name == "copilot").unwrap();
+        let argv = copilot.argv("hi");
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--deny-tool", "shell(gh)"]),
+            "copilot argv must deny shell(gh): {argv:?}"
+        );
         let mut grok = agents.iter().find(|a| a.name == "grok").unwrap().clone();
         grok.path = None;
         let prompt = "two words\nnext line";
