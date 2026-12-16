@@ -208,10 +208,53 @@ fn without_status_box(item: &str) -> &str {
     }
 }
 
+/// The first comment opener in `rest` that is not inside inline code, as its byte offset, the
+/// opener and its closing mark. A code span opens with a run of backticks and closes with a run
+/// of the same length on the same line; an unmatched run is literal text, so a comment after it
+/// still opens. In Obsidian, `` `%%` `` is shown as code, not read as a comment (#309).
+fn comment_opener(rest: &str) -> Option<(usize, &'static str, &'static str)> {
+    let bytes = rest.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        // An escaped backtick opens no code span, and an escaped backslash escapes nothing:
+        // only an odd number of backslashes before a backtick leaves it escaped.
+        if bytes[at] == b'\\' && matches!(bytes.get(at + 1), Some(b'`' | b'\\')) {
+            at += 2;
+            continue;
+        }
+        if bytes[at] == b'`' {
+            let width = bytes[at..].iter().take_while(|&&b| b == b'`').count();
+            let mut scan = at + width;
+            let mut closed = None;
+            while scan < bytes.len() {
+                if bytes[scan] == b'`' {
+                    let run = bytes[scan..].iter().take_while(|&&b| b == b'`').count();
+                    if run == width {
+                        closed = Some(scan + run);
+                        break;
+                    }
+                    scan += run;
+                } else {
+                    scan += rest[scan..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            at = closed.unwrap_or(at + width);
+            continue;
+        }
+        for (start, close) in [("%%", "%%"), ("<!--", "-->")] {
+            if rest[at..].starts_with(start) {
+                return Some((at, start, close));
+            }
+        }
+        at += rest[at..].chars().next().map_or(1, char::len_utf8);
+    }
+    None
+}
+
 /// The text of `line` outside comments, and the comment still open at its end: Obsidian's
 /// `%% ... %%` and HTML's `<!-- ... -->`, which may span lines. `open` is the closing mark of a
 /// comment left open by an earlier line. Nothing in a comment is shown in the note, so nothing in
-/// it is an idea.
+/// it is an idea. An opener inside inline code opens no comment.
 fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Option<&'static str>) {
     let mut out = String::new();
     let mut rest = line;
@@ -224,11 +267,7 @@ fn outside_comments(line: &str, mut open: Option<&'static str>) -> (String, Opti
             open = None;
             continue;
         }
-        let first = [("%%", "%%"), ("<!--", "-->")]
-            .into_iter()
-            .filter_map(|(start, close)| rest.find(start).map(|at| (at, start, close)))
-            .min_by_key(|&(at, ..)| at);
-        let Some((at, start, close)) = first else {
+        let Some((at, start, close)) = comment_opener(rest) else {
             out.push_str(rest);
             return (out, None);
         };
@@ -257,10 +296,24 @@ fn logseq_marker<'a>(rest: &'a str, markers: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW` or
-/// `WAITING`, the markers Logseq gives a task until it is `DONE` or `CANCELED`.
+/// The text of an open Logseq task: a block that starts with `TODO`, `DOING`, `LATER`, `NOW`,
+/// `WAITING`, `WAIT`, `STARTED` or `IN-PROGRESS`, the markers Logseq gives a task until it is
+/// `DONE` or `CANCELED`.
 fn logseq_open_task(rest: &str) -> Option<&str> {
-    logseq_marker(rest, &["TODO", "DOING", "LATER", "NOW", "WAITING"]).map(without_priority)
+    logseq_marker(
+        rest,
+        &[
+            "TODO",
+            "DOING",
+            "LATER",
+            "NOW",
+            "WAITING",
+            "WAIT",
+            "STARTED",
+            "IN-PROGRESS",
+        ],
+    )
+    .map(without_priority)
 }
 
 /// `task` without a Logseq priority like `[#A]` right at its start. Logseq writes it after the
@@ -281,13 +334,18 @@ fn without_priority(task: &str) -> &str {
     task
 }
 
-/// `text` without the dates and priority of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
-/// start and `➕` created, each with a `YYYY-MM-DD` date, and `🔺 ⏫ 🔼 🔽 ⏬` for priority. They are
-/// metadata the plugin keeps at the end of the line, not part of the idea, and they change each
-/// time the task is rescheduled. Any other emoji, and a sign with no date after it, stay.
+/// `text` without the signs of an Obsidian Tasks task: `📅` due, `⏳` scheduled, `🛫`
+/// start and `➕` created, each with a `YYYY-MM-DD` date; `🔺 ⏫ 🔼 🔽 ⏬` for priority;
+/// `🆔` and `⛔` with the task ids they name; and `🏁 keep` / `🏁 delete` for what to do
+/// once the task is done. They are metadata the plugin keeps at the end of the line, not
+/// part of the idea, and they change each time the task is rescheduled. Any other emoji,
+/// a sign with no value after it, and brackets that are not a Dataview field stay. The
+/// same fields in Dataview format, as `[due:: 2026-12-18]` or `(repeat:: every day)`, go too.
 fn without_task_signs(text: &str) -> Cow<'_, str> {
     const DATE_SIGNS: [char; 4] = ['📅', '⏳', '🛫', '➕'];
     const PRIORITY_SIGNS: [char; 5] = ['🔺', '⏫', '🔼', '🔽', '⏬'];
+    const ID_SIGNS: [char; 2] = ['🆔', '⛔'];
+    const DONE_SIGN: char = '🏁';
     // Emoji may carry a variation selector right after them.
     fn after_sign(rest: &str) -> &str {
         rest.strip_prefix('\u{fe0f}').unwrap_or(rest)
@@ -303,7 +361,72 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         });
         (shaped && !rest[10..].starts_with(|c: char| c.is_ascii_digit())).then_some(10)
     }
-    if !text.contains(|c| DATE_SIGNS.contains(&c) || PRIORITY_SIGNS.contains(&c)) {
+    // A Dataview inline field, `[due:: 2026-12-18]` or `(repeat:: every day)`: a name of
+    // letters, digits, `-` or `_`, then `::`, a space and a value up to the closing
+    // bracket. `[draft]`, `[[Page]]` and `(see the Foo::bar docs)` are not fields.
+    fn dataview_field_len(rest: &str) -> Option<usize> {
+        let (open, close) = match rest.chars().next()? {
+            '[' => ('[', ']'),
+            '(' => ('(', ')'),
+            _ => return None,
+        };
+        let inner = &rest[open.len_utf8()..];
+        let name_len = inner
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            .count();
+        if name_len == 0 {
+            return None;
+        }
+        let after_name = inner[name_len..].strip_prefix("::")?;
+        let value = after_name.strip_prefix([' ', '\t'])?;
+        let end = value.find(close)?;
+        if value[..end].trim().is_empty() {
+            return None;
+        }
+        Some(
+            open.len_utf8()
+                + name_len
+                + 2
+                + (after_name.len() - value.len())
+                + end
+                + close.len_utf8(),
+        )
+    }
+    fn id_list_len(rest: &str) -> Option<usize> {
+        fn id_len(id: &str) -> usize {
+            id.bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+                .count()
+        }
+        let mut len = id_len(rest);
+        if len == 0 {
+            return None;
+        }
+        let mut rest = &rest[len..];
+        while let Some(next) = rest.strip_prefix(',').filter(|next| id_len(next) > 0) {
+            len += 1 + id_len(next);
+            rest = &next[id_len(next)..];
+        }
+        Some(len)
+    }
+    fn done_action_len(rest: &str) -> Option<usize> {
+        ["keep", "delete"].iter().find_map(|word| {
+            rest.strip_prefix(word)
+                .filter(|after| {
+                    !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                })
+                .map(|_| word.len())
+        })
+    }
+    if !text.contains(|c| {
+        DATE_SIGNS.contains(&c)
+            || PRIORITY_SIGNS.contains(&c)
+            || ID_SIGNS.contains(&c)
+            || c == DONE_SIGN
+            || c == '['
+            || c == '('
+    }) {
         return Cow::Borrowed(text);
     }
     let mut kept = String::with_capacity(text.len());
@@ -316,6 +439,14 @@ fn without_task_signs(text: &str) -> Cow<'_, str> {
         } else if DATE_SIGNS.contains(&c) {
             let spaced = after_sign(after).trim_start_matches([' ', '\t']);
             date_len(spaced).map(|n| &spaced[n..])
+        } else if ID_SIGNS.contains(&c) {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            id_list_len(spaced).map(|n| &spaced[n..])
+        } else if c == DONE_SIGN {
+            let spaced = after_sign(after).trim_start_matches([' ', '\t']);
+            done_action_len(spaced).map(|n| &spaced[n..])
+        } else if c == '[' || c == '(' {
+            dataview_field_len(rest).map(|n| &rest[n..])
         } else {
             None
         };
@@ -597,6 +728,7 @@ fn ideas_in_lines(
         // dropped, like a checked box.
         let struck = item.is_some_and(|rest| {
             let text = rest.strip_prefix("[ ]").unwrap_or(rest).trim();
+            let text = logseq_open_task(text).unwrap_or(text);
             text.len() > 4
                 && text.starts_with("~~")
                 && text.ends_with("~~")
@@ -637,7 +769,7 @@ fn ideas_in_lines(
             if next_depth != depth
                 || next.is_empty()
                 || (depth > 0 && next.starts_with("[!"))
-                || (comments && (next.contains("%%") || next.contains("<!--")))
+                || (comments && comment_opener(next).is_some())
                 || heading_text(next).is_some()
                 || thematic_break(next)
                 || after_list_marker(next).is_some()
@@ -752,7 +884,7 @@ mod tests {
 
         // A list item struck through whole was crossed out, like a checked box. One with only
         // some words struck is still open.
-        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n";
+        let body = "## Ideas\n- ~~a weather map for my running routes~~\n- [ ] ~~Build a tiny menu bar token meter~~\n* [ ] Write the ~~old~~ new release notes for the beta\n- [ ] ~~a~~ kite designer ~~b~~ for the beach\n- STARTED ~~Build a weekly digest of finished tasks~~\n- WAIT ~~Get the signed contract back~~\n- IN-PROGRESS ~~Add a weekly digest~~\n";
         let items = lines_with_ideas(body, "markdown", "ideas.md", Local::now(), None);
         let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
         assert_eq!(
@@ -840,6 +972,54 @@ mod tests {
             ]
         );
         assert_eq!(items[3].location, "notes.md:16");
+
+        // A `%%` or `<!--` inside inline code is shown as code, not read as a comment, so it
+        // hides neither the rest of its line nor the lines after it (#309). A comment outside
+        // the backticks on the same line is still hidden.
+        let body = "- [ ] Explain the `%%` comment syntax in the guide\n- [ ] Write the release notes for the beta\n- [ ] Strip `<!--` comments from the export\n- [ ] Build a tiny menu bar token meter\n- [ ] Explain `%%` in the guide %% later %%\n- [ ] Document `` `%%` `` in the guide %% later %%\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Explain the `%%` comment syntax in the guide",
+                "Write the release notes for the beta",
+                "Strip `<!--` comments from the export",
+                "Build a tiny menu bar token meter",
+                "Explain `%%` in the guide",
+                "Document `` `%%` `` in the guide",
+            ]
+        );
+
+        // Two literal backslashes do not escape the backtick after them, so the code span
+        // still opens and the balanced comment after it is removed, not left open over the
+        // next task. The same holds for the HTML marker.
+        let body = "- [ ] Keep \\\\`code` %% hidden `x` %% visible\n- [ ] Write the release notes for the beta\n- [ ] Keep \\\\`code` <!-- hidden `x` --> visible\n- [ ] Build a tiny menu bar token meter\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Keep \\\\`code` visible",
+                "Write the release notes for the beta",
+                "Keep \\\\`code` visible",
+                "Build a tiny menu bar token meter",
+            ]
+        );
+
+        // The same holds on a task's continuation line: a marker inside inline code there
+        // does not drop the continuation, while a real comment still ends it.
+        let body = "- [ ] Document the comment syntax in the guide\nExplain `%%` syntax in detail\n- [ ] Strip the HTML comments from the export\nExplain `<!--` syntax in detail\n- [ ] Write the release notes for the beta\n%% a real comment %%\n";
+        let items = lines_with_ideas(body, "markdown", "plans.md", Local::now(), None);
+        let texts: Vec<_> = items.iter().map(|item| item.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "Document the comment syntax in the guide Explain `%%` syntax in detail",
+                "Strip the HTML comments from the export Explain `<!--` syntax in detail",
+                "Write the release notes for the beta",
+            ]
+        );
     }
 
     #[test]
@@ -872,7 +1052,7 @@ mod tests {
 
     #[test]
     fn logseq_task_markers_are_open_and_closed_tasks() {
-        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
+        let body = "- TODO Build a tool that renames screenshots by content\n- LATER Write a post about the night runner\n- NOW Record the demo video\n\t- DOING Port the parser to Rust\n- WAITING Hear back about the API access\n- WAIT Get the signed contract back from the client\n- STARTED Port the notes parser to Rust\n- IN-PROGRESS Add a weekly digest of finished tasks\n- DONE Ship the old landing page redesign\n- CANCELED Rewrite everything in Go\n- TODO: plain marker line stays an idea line\n- Todo list for the trip, written as prose\n- TODOS are not a marker here at all\n";
         let items = lines_with_ideas(
             body,
             "markdown",
@@ -889,6 +1069,9 @@ mod tests {
                 "Record the demo video",
                 "Port the parser to Rust",
                 "Hear back about the API access",
+                "Get the signed contract back from the client",
+                "Port the notes parser to Rust",
+                "Add a weekly digest of finished tasks",
                 "TODO: plain marker line stays an idea line",
             ]
         );
@@ -1118,6 +1301,35 @@ mod tests {
         assert_eq!(
             without_task_signs("Write 📅 2026-12-181"),
             "Write 📅 2026-12-181"
+        );
+        assert_eq!(
+            without_task_signs("Publish the beta build 🆔 beta1"),
+            "Publish the beta build"
+        );
+        assert_eq!(
+            without_task_signs("Announce the beta on the blog ⛔ beta1"),
+            "Announce the beta on the blog"
+        );
+        assert_eq!(
+            without_task_signs("Email the beta testers ⛔ beta-1,blog_2 🏁 delete"),
+            "Email the beta testers"
+        );
+        assert_eq!(without_task_signs("Tidy the desk 🏁 keep"), "Tidy the desk");
+        // An id or done sign with no value after it stays.
+        assert_eq!(without_task_signs("Write 🆔"), "Write 🆔");
+        assert_eq!(without_task_signs("Write 🏁 later"), "Write 🏁 later");
+        assert_eq!(
+            without_task_signs("Draft the launch post [due:: 2026-12-18] [priority:: high]"),
+            "Draft the launch post"
+        );
+        assert_eq!(
+            without_task_signs("Clean up the inbox (repeat:: every day)"),
+            "Clean up the inbox"
+        );
+        // Brackets that are not a Dataview field stay.
+        assert_eq!(
+            without_task_signs("Read [draft] notes on [[Page]] (see the Foo::bar docs)"),
+            "Read [draft] notes on [[Page]] (see the Foo::bar docs)"
         );
         // The continuation line of a task is cleaned too.
         let body =
