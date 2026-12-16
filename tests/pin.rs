@@ -213,6 +213,28 @@ fn pinning_the_same_text_twice_queues_it_once() {
     );
 }
 
+/// Pins that differ only in case or extra spacing are the same task; the queue keeps the first spelling.
+#[test]
+fn pinning_with_different_case_or_spacing_queues_it_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path().join("state");
+    let first = run(&home, &["pin", "Write a haiku about tokens"]);
+    assert_eq!(first.status.code(), Some(0));
+    for dup in ["write a haiku about tokens", "Write a haiku  about tokens"] {
+        let out = run(&home, &["pin", dup]);
+        assert_eq!(out.status.code(), Some(0), "{dup}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("already pinned for tonight"),
+            "{dup} stdout: {stdout}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("queue.md")).unwrap(),
+        "- Write a haiku about tokens\n"
+    );
+}
+
 /// A queue written before trailing separators were trimmed has `- continue <folder>/`; pinning the
 /// same folder again must not add a second line.
 #[test]

@@ -211,11 +211,16 @@ fn trim_folder(folder: &str) -> String {
 }
 
 /// A pin as it is compared for "already pinned": a `continue` folder is trimmed, so a line an earlier build
-/// queued with a trailing separator still matches the same folder pinned now.
+/// queued with a trailing separator still matches the same folder pinned now, and plain text is compared
+/// lowercased with runs of whitespace collapsed to a single space.
 fn same_pin_text(line: &str) -> String {
     match line.strip_prefix("continue ") {
         Some(folder) => format!("continue {}", trim_folder(folder.trim())),
-        None => line.to_string(),
+        None => line
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase(),
     }
 }
 
@@ -583,7 +588,15 @@ mod tests {
             same_pin_text("continue /tmp/task"),
             same_pin_text("continue /tmp/other")
         );
-        assert_eq!(same_pin_text("Write notes/"), "Write notes/");
+        assert_ne!(
+            same_pin_text("continue /tmp/Task"),
+            same_pin_text("continue /tmp/task")
+        );
+        assert_eq!(same_pin_text("Write notes/"), "write notes/");
+        assert_eq!(
+            same_pin_text("Write a haiku  about tokens"),
+            same_pin_text("write a haiku about tokens")
+        );
     }
 
     #[test]
