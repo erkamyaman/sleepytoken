@@ -88,7 +88,7 @@ const BUILTINS: &[Builtin] = &[
         name: "gemini",
         command: &["gemini", "--approval-mode", "yolo", "{prompt}"],
         limits: &[
-            r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)",
+            r"(?i)(?:quota (?:limit (?:reached|exceeded)|reached)|out of quota|insufficient quota)",
             r"(?i)RESOURCE_EXHAUSTED",
         ],
         // `.jsonl` since Gemini CLI writes one record per line; `.json` before that.
@@ -109,7 +109,7 @@ const BUILTINS: &[Builtin] = &[
             r#"{"enableTerminalSandbox":true,"toolPermission":"proceed-in-sandbox","permissions":{"deny":["command(git push)","command(gh)","command(npm publish)","command(cargo publish)"]}}"#,
         ],
         limits: &[
-            r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)",
+            r"(?i)(?:quota (?:limit (?:reached|exceeded)|reached)|out of quota|insufficient quota)",
             r"(?i)RESOURCE_EXHAUSTED",
             r"(?i)(?:5-hour|five[- ]hour) limit",
         ],
@@ -157,6 +157,8 @@ const BUILTINS: &[Builtin] = &[
             "--allow-all-tools",
             "--deny-tool",
             "shell(git push)",
+            "--deny-tool",
+            "shell(gh)",
         ],
         limits: &[
             r"(?i)hit the rate limit for this model",
@@ -185,7 +187,9 @@ const BUILTINS: &[Builtin] = &[
     Builtin {
         name: "qwen",
         command: &["qwen", "--yolo", "{prompt}"],
-        limits: &[r"(?i)(?:quota (?:limit|reached)|out of quota|insufficient quota)"],
+        limits: &[
+            r"(?i)(?:quota (?:limit (?:reached|exceeded)|reached)|out of quota|insufficient quota)",
+        ],
         // Current Qwen Code writes `projects/<project>/chats/<session>.jsonl`; older versions
         // wrote `tmp/<hash>/chats/*.json`, as Gemini CLI did.
         sessions: &[
@@ -243,10 +247,20 @@ pub fn is_builtin(name: &str) -> bool {
     BUILTINS.iter().any(|b| b.name == name)
 }
 
+/// The usage reader configured for `name`, whether or not the agent is enabled:
+/// `all` drops disabled agents, so it cannot answer this for them. A custom
+/// agent has no usage reader.
+pub fn usage_kind(name: &str) -> UsageKind {
+    BUILTINS
+        .iter()
+        .find(|b| b.name == name)
+        .map_or(UsageKind::None, |b| b.usage)
+}
+
 /// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` and Codex in `$CODEX_HOME` when those
 /// are set, instead of `~/.claude` and `~/.codex`, and goose and OpenCode keep theirs in
 /// `$XDG_DATA_HOME` instead of `~/.local/share`: a session folder follows them.
-fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
+pub(crate) fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
     for (home, key) in [
         ("~/.claude", "CLAUDE_CONFIG_DIR"),
         ("~/.codex", "CODEX_HOME"),
@@ -338,9 +352,13 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
         agent.command = cmd.clone();
     }
     if let Some(p) = &over.limit_patterns {
-        agent.limit_patterns.extend(p.iter().cloned());
+        // An empty pattern matches any reply, so it would count every run as a usage limit.
+        agent
+            .limit_patterns
+            .extend(p.iter().filter(|pat| !pat.trim().is_empty()).cloned());
     }
-    if let Some(dirs) = &over.sessions {
+    // `sessions = []` names no folders: a built-in agent keeps its own, a custom one has none.
+    if let Some(dirs) = over.sessions.as_ref().filter(|dirs| !dirs.is_empty()) {
         agent.sessions = dirs
             .iter()
             .map(|d| SessionDir {
@@ -358,7 +376,68 @@ fn apply(agent: &mut Agent, over: &AgentOverride) {
     }
 }
 
+/// How the agents that can be held back from writing files, running commands and the web run
+/// when they pick the night's work. The picker only reads the ranked ideas and replies with a
+/// JSON list, and some of those ideas are the text of GitHub issues anyone can write. An agent
+/// not listed here picks with its own `command`.
+const PICKERS: &[(&str, &[&str])] = &[
+    (
+        "claude",
+        &[
+            "claude",
+            "-p",
+            "{prompt}",
+            "--permission-mode",
+            "default",
+            "--strict-mcp-config",
+            "--disallowedTools",
+            "Bash",
+            "Edit",
+            "Write",
+            "NotebookEdit",
+            "WebFetch",
+            "WebSearch",
+        ],
+    ),
+    (
+        "codex",
+        &[
+            "codex",
+            "exec",
+            "--sandbox",
+            "read-only",
+            "--skip-git-repo-check",
+            "{prompt}",
+        ],
+    ),
+    (
+        "gemini",
+        &["gemini", "--approval-mode", "default", "{prompt}"],
+    ),
+    ("qwen", &["qwen", "{prompt}"]),
+];
+
 impl Agent {
+    /// The agent as it runs to pick work: a built-in agent that runs its own command picks with
+    /// the restricted one in `PICKERS`. A command from the config is used as it is, since only
+    /// its owner knows what it allows.
+    pub fn picking(&self) -> Agent {
+        let mut agent = self.clone();
+        let own = BUILTINS
+            .iter()
+            .find(|b| b.name == self.name)
+            .is_some_and(|b| {
+                b.command
+                    .iter()
+                    .copied()
+                    .eq(self.command.iter().map(String::as_str))
+            });
+        if own && let Some((_, cmd)) = PICKERS.iter().find(|(name, _)| *name == self.name) {
+            agent.command = cmd.iter().map(|s| s.to_string()).collect();
+        }
+        agent
+    }
+
     pub fn argv(&self, prompt: &str) -> Vec<String> {
         let mut out: Vec<String> = self
             .command
@@ -404,14 +483,30 @@ mod tests {
     }
 
     #[test]
+    fn empty_limit_patterns_are_left_out() {
+        // An empty pattern matches every reply, so it would make every run look like a
+        // usage limit (#326).
+        let cfg: Config = toml::from_str(
+            "[agents.mine]\ncommand = [\"/bin/echo\"]\nlimit_patterns = [\"\", \"  \", \"out of juice\"]\n",
+        )
+        .unwrap();
+        let agents = all(&cfg);
+        let mine = agents.iter().find(|a| a.name == "mine").unwrap();
+        assert_eq!(mine.limit_patterns, ["out of juice"]);
+    }
+
+    #[test]
     fn an_empty_command_keeps_a_builtin_agents_own() {
         let cfg: Config = toml::from_str(
-            "[agents.codex]\ncommand = []\nreserve_percent = 20\n[agents.mine]\ncommand = []\n",
+            "[agents.codex]\ncommand = []\nsessions = []\nreserve_percent = 20\n[agents.mine]\ncommand = []\nsessions = []\n",
         )
         .unwrap();
         let agents = all(&cfg);
         let codex = agents.iter().find(|a| a.name == "codex").unwrap();
         assert_eq!(codex.command.first().map(String::as_str), Some("codex"));
+        // `sessions = []` names no folders: a built-in agent keeps its own too.
+        assert_eq!(codex.sessions.len(), 1);
+        assert_eq!(codex.sessions[0].dir, "~/.codex/sessions");
         assert_eq!(codex.reserve_percent, Some(20.0));
         // A custom agent with nothing to run is still left out.
         assert!(agents.iter().all(|a| a.name != "mine"));
@@ -447,10 +542,57 @@ command = ["/bin/echo"]
         assert!(argv.contains(&"accept-edits".to_string()));
         assert!(argv.contains(&"--sandbox".to_string()));
         assert!(!argv.contains(&"--dangerously-skip-permissions".to_string()));
+        let copilot = agents.iter().find(|a| a.name == "copilot").unwrap();
+        let argv = copilot.argv("hi");
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["--deny-tool", "shell(gh)"]),
+            "copilot argv must deny shell(gh): {argv:?}"
+        );
         let mut grok = agents.iter().find(|a| a.name == "grok").unwrap().clone();
         grok.path = None;
         let prompt = "two words\nnext line";
         assert_eq!(grok.argv(prompt), ["grok", "-p", prompt]);
+    }
+
+    #[test]
+    fn the_picker_runs_without_tools_that_write_or_run_commands() {
+        let agents = all(&Config::default());
+        let argv = |name: &str| {
+            let mut agent = agents.iter().find(|a| a.name == name).unwrap().picking();
+            agent.path = None;
+            agent.argv("pick")
+        };
+        let claude = argv("claude");
+        assert_eq!(&claude[..3], ["claude", "-p", "pick"]);
+        assert!(!claude.contains(&"--allowedTools".to_string()));
+        assert!(!claude.contains(&"acceptEdits".to_string()));
+        // No MCP server from the user's own config, whose tools the deny list does not name.
+        assert!(claude.contains(&"--strict-mcp-config".to_string()));
+        let denied = claude
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .unwrap();
+        for tool in ["Bash", "Edit", "Write", "WebFetch", "WebSearch"] {
+            assert!(claude[denied..].contains(&tool.to_string()), "{tool}");
+        }
+        let codex = argv("codex");
+        assert!(codex.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+        assert!(!codex.iter().any(|a| a.contains("network_access")));
+        assert!(!argv("gemini").contains(&"yolo".to_string()));
+        assert!(!argv("qwen").contains(&"--yolo".to_string()));
+        // An agent with no restricted mode picks with its own command.
+        let grok = agents.iter().find(|a| a.name == "grok").unwrap();
+        assert_eq!(grok.picking().command, grok.command);
+    }
+
+    #[test]
+    fn a_command_from_the_config_also_picks() {
+        let cfg: Config =
+            toml::from_str("[agents.claude]\ncommand = [\"my-claude\", \"{prompt}\"]\n").unwrap();
+        let agents = all(&cfg);
+        let claude = agents.iter().find(|a| a.name == "claude").unwrap();
+        assert_eq!(claude.picking().command, ["my-claude", "{prompt}"]);
     }
 
     #[test]
@@ -473,6 +615,18 @@ command = ["/bin/echo"]
                     crate::limits::ExitStatus::Ok,
                     60,
                 ),
+                "{name}"
+            );
+            assert!(
+                !matcher.hit(
+                    "Added a quota limit to the upload form. Tests pass.",
+                    crate::limits::ExitStatus::Ok,
+                    52,
+                ),
+                "{name}"
+            );
+            assert!(
+                matcher.hit("Quota limit reached", crate::limits::ExitStatus::Failed, 19),
                 "{name}"
             );
             assert!(
