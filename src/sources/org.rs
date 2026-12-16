@@ -223,6 +223,9 @@ fn heading<'a>(line: &'a str, kw: &Keywords) -> Option<Heading<'a>> {
         tags = found;
         title.truncate(tail_start);
     }
+    // Timestamps are appointment dates, not the task; `latest_date` still reads
+    // them from the raw lines. Other brackets, such as [draft] or a link, stay.
+    let title = strip_timestamps(&title);
     // Statistics cookies such as [1/3], [50%], [/] or [%] are progress counters, not the task.
     let title = cookie_re()
         .split(&title)
@@ -237,6 +240,38 @@ fn heading<'a>(line: &'a str, kw: &Keywords) -> Option<Heading<'a>> {
         tags,
         comment,
     })
+}
+
+/// The title with active and inactive timestamps removed, wherever they sit.
+/// A range (`<a>--<b>`) loses its `--` too; a time range inside one timestamp
+/// is already part of the `date_re` match.
+fn strip_timestamps(title: &str) -> String {
+    let mut parts = Vec::new();
+    let mut last = 0;
+    let mut after_stamp = false;
+    // A date inside a link is link text, not a timestamp: [[2020-01-01]] and
+    // [[file:notes.org][2020-01-01]] keep their date.
+    let links: Vec<_> = link_re()
+        .find_iter(title)
+        .map(|m| (m.start(), m.end()))
+        .collect();
+    for m in date_re()
+        .find_iter(title)
+        .filter(|m| !links.iter().any(|&(a, b)| a <= m.start() && m.end() <= b))
+    {
+        let before = &title[last..m.start()];
+        // Only a `--` sitting between two stamps is a range connector.
+        if !(after_stamp && before.trim() == "--") && !before.trim().is_empty() {
+            parts.push(before.trim());
+        }
+        last = m.end();
+        after_stamp = true;
+    }
+    let tail = &title[last..];
+    if !tail.trim().is_empty() {
+        parts.push(tail.trim());
+    }
+    parts.join(" ")
 }
 
 /// An Org statistics cookie: `[1/3]`, `[50%]`, or the empty `[/]` and `[%]`.
@@ -405,8 +440,14 @@ fn is_planning(line: &str) -> bool {
         .any(|p| line.starts_with(p))
 }
 
-/// Body text worth showing: no drawers, keyword lines, planning lines, timestamps, or
-/// checkbox and idea items (with their continuation lines), which are ideas of their own.
+/// An Org table rule such as `|------+-------|`, which draws the table but says nothing.
+fn is_table_rule(line: &str) -> bool {
+    line.starts_with("|-") && line.chars().all(|c| matches!(c, '|' | '-' | '+'))
+}
+
+/// Body text worth showing: no drawers, keyword lines, planning lines, table rules,
+/// timestamps, or checkbox and idea items (with their continuation lines), which are
+/// ideas of their own.
 fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
     let hidden = drawer_mask(body);
     let mut out = Vec::new();
@@ -427,7 +468,17 @@ fn prose<'a>(body: &[&'a str]) -> Vec<&'a str> {
             item_indent = Some(indent(raw));
             continue;
         }
-        if line.starts_with("#+") || line.starts_with("# ") || is_planning(line) {
+        // Org comments (`#`, `# …`, `#+…`) and fixed-width lines (`:`, `: …`) are
+        // not task text. Drawer lines such as `:END:` and tag-like lines such as
+        // `:label:extra:` start with neither, so they are handled as before.
+        if line == "#"
+            || line.starts_with("#+")
+            || line.starts_with("# ")
+            || line == ":"
+            || line.starts_with(": ")
+            || is_planning(line)
+            || is_table_rule(line)
+        {
             continue;
         }
         let text = strip_stamps(line);
@@ -679,6 +730,13 @@ pub fn org(cfg: &Config) -> (Vec<Item>, usize) {
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_string_lossy();
+                // The graph itself can be named logseq too. Only its internal folder holds backups.
+                if name == "logseq"
+                    && e.file_type().is_dir()
+                    && e.path().join("config.edn").is_file()
+                {
+                    return false;
+                }
                 let archive_dir = e.depth() > 0
                     && e.file_type().is_dir()
                     && ["archive", "archives"]
@@ -909,6 +967,22 @@ Some notes text here that is long enough to be a note snippet.
     }
 
     #[test]
+    fn table_rules_are_skipped_in_notes() {
+        let body = "* Pricing for the sync service
+| Plan | Price |
+|------+-------|
+| Free |     0 |
+| Pro  |    19 |
+Pro covers teams up to five people, with a trial of seven days.
+";
+        let items = parse(body, "org", "notes.org", Local::now(), 21);
+        let texts: Vec<&str> = items.iter().map(|i| i.text.as_str()).collect();
+        assert_eq!(texts.len(), 1);
+        assert!(!texts[0].contains("|---"), "{}", texts[0]);
+        assert!(texts[0].contains("| Pro | 19 |"), "{}", texts[0]);
+    }
+
+    #[test]
     fn blocks_close_only_on_their_own_end_and_settings_may_be_indented() {
         let body = "  #+TODO: NEXT | FINISHED
 * FINISHED Completed project
@@ -1014,6 +1088,15 @@ Some notes text here that is long enough to be a note snippet.
     }
 
     #[test]
+    fn bare_comment_and_fixed_width_lines_are_skipped() {
+        let body = "* TODO Answer the mail from the bank about the card\n#\n# check the old thread first\n: curl -s https://example.com/api/v1/status\n:\n";
+        assert_eq!(
+            texts(body),
+            ["TODO: Answer the mail from the bank about the card"]
+        );
+    }
+
+    #[test]
     fn statistics_cookies_leave_the_title() {
         let body = "* TODO Ship the release checklist generator [1/3]\n- [X] write the spec\n* TODO Build a timer app that tracks pomodoros [50%]\n* TODO [/] Plan the [%] onboarding flow for new teams :work:\n* TODO Rewrite the [draft] migration guide from [[file:notes.org][the notes]]\n** TODO Child task of a [2/5] heading [10%]\n";
         assert_eq!(
@@ -1024,6 +1107,23 @@ Some notes text here that is long enough to be a note snippet.
                 "TODO: Plan the onboarding flow for new teams :work:",
                 "TODO: Rewrite the [draft] migration guide from the notes",
                 "(under \"Rewrite the [draft] migration guide from the notes\") TODO: Child task of a heading",
+            ]
+        );
+    }
+
+    #[test]
+    fn timestamps_leave_the_title() {
+        let body = "* TODO Call the bank about the card <{D1} Mon 10:00>\n* TODO <{D9} Tue> Renew the domain for the blog\n* TODO Review the [draft] plan [{D1} Wed] from [[file:notes.org][the notes]]\n* TODO Book the venue <{D9} Tue 10:00-12:00> for the offsite\n* TODO Hold the workshop <{D9} Tue>--<{D1} Wed> in the main hall\n* TODO Review [[2020-01-01]] before the migration\n* TODO Read [[file:notes.org][2020-01-01]] before the migration\n";
+        assert_eq!(
+            texts(&dated(body)),
+            [
+                "TODO: Call the bank about the card",
+                "TODO: Renew the domain for the blog",
+                "TODO: Review the [draft] plan from the notes",
+                "TODO: Book the venue for the offsite",
+                "TODO: Hold the workshop in the main hall",
+                "TODO: Review 2020-01-01 before the migration",
+                "TODO: Read 2020-01-01 before the migration",
             ]
         );
     }
@@ -1095,6 +1195,33 @@ Some notes text here that is long enough to be a note snippet.
         assert!(is_archive(Path::new("a/todo_archive.org")));
         assert!(!is_archive(Path::new("a/unarchived.org")));
         assert!(!is_archive(Path::new("a/archive-migration.org")));
+    }
+
+    #[test]
+    fn logseq_backups_do_not_count_as_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let graph = tmp.path().join("logseq");
+        let internal = graph.join("logseq");
+        // Joined part by part: the location is compared as text, and on Windows a `/` inside a
+        // joined part stays a `/` while the reader's path has `\`.
+        let page = graph.join("pages").join("plans.org");
+        std::fs::create_dir_all(graph.join("pages")).unwrap();
+        std::fs::create_dir_all(internal.join("bak/pages/plans")).unwrap();
+        std::fs::create_dir_all(internal.join("version-files/base/pages")).unwrap();
+        std::fs::write(internal.join("config.edn"), "").unwrap();
+        std::fs::write(
+            &page,
+            "* TODO Plan the spring trip to the coast with friends\n",
+        )
+        .unwrap();
+        std::fs::copy(&page, internal.join("bak/pages/plans/backup.org")).unwrap();
+        std::fs::copy(&page, internal.join("version-files/base/pages/plans.org")).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.sources.org.push(graph.display().to_string());
+        let (items, files) = org(&cfg);
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].location, format!("{}:1", util::tilde(&page)));
     }
 
     #[test]
