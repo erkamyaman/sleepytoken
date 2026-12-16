@@ -277,7 +277,7 @@ pub fn write(
         s.push('\n');
         match (&t.branch, &t.repo) {
             (Some(b), Some(repo)) => s.push_str(&format!(
-                "Keep: `git -C {repo} log {b}` and merge it yourself (its checkpoint commits skipped your git hooks, so run them first) · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`\n",
+                "Keep: `git -C {repo} log {b}` and merge it yourself (its checkpoint commits skipped your `pre-commit` and `commit-msg` hooks, so run those checks before you merge) · Continue: `sleepytoken pin \"continue {dir}\"` · Discard: `git -C {repo} worktree remove {dir} && git -C {repo} branch -D {b}`\n",
                 repo = util::shell_path(repo),
                 dir = util::shell_path(&t.dir),
             )),
@@ -678,7 +678,10 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("Keep: "))
             .expect(&report);
-        assert!(keep.contains("skipped your git hooks"), "{keep}");
+        assert!(
+            keep.contains("skipped your `pre-commit` and `commit-msg` hooks, so run those checks before you merge"),
+            "{keep}"
+        );
     }
 
     #[test]
