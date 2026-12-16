@@ -6,6 +6,7 @@ use crate::util;
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub start_at: Option<DateTime<Local>>,
+    for_start: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub run_minutes: u64,
     pub retry_minutes: u64,
@@ -83,8 +84,14 @@ impl Schedule {
             (None, Some(t)) => wake_at(t, anchor)?,
             (None, None) => wake_at("08:00", anchor)?,
         };
+        let for_start = if start_at.is_none() && for_.is_some() {
+            Some(anchor)
+        } else {
+            None
+        };
         Ok(Self {
             start_at,
+            for_start,
             wake,
             run_minutes,
             retry_minutes,
@@ -112,14 +119,17 @@ impl Schedule {
         max_tasks: usize,
         reserve_override: Option<f64>,
     ) -> String {
-        let anchor = self.start_at.unwrap_or(now);
-        // `now` is taken a few milliseconds after the wake time was set from
-        // `--for`, so round to the nearest minute: `--for 6h` reads `6h 0m`,
-        // not `5h 59m` (#145).
-        let span = (self.wake - anchor).max(Duration::zero());
-        let span = format_span(Duration::minutes(
-            (span.num_milliseconds() + 30_000) / 60_000,
-        ));
+        let anchor = self.start_at.or(self.for_start).unwrap_or(now);
+        // Count the span between the displayed start and wake minutes so the
+        // times and span agree for both `--for` (#145) and `--until` started
+        // past the half minute (#517).
+        let span_minutes = self
+            .wake
+            .timestamp()
+            .div_euclid(60)
+            .saturating_sub(anchor.timestamp().div_euclid(60))
+            .max(0);
+        let span = format_span(Duration::minutes(span_minutes));
         let mut s = format!(
             "{} → {} ({span}) · {}m/run · max {}",
             anchor.format("%H:%M"),
@@ -142,7 +152,9 @@ pub fn format_span(dur: Duration) -> String {
     }
     let hours = total_mins / 60;
     let mins = total_mins % 60;
-    if hours > 0 {
+    if hours >= 24 {
+        format!("{}d {}h {mins}m", hours / 24, hours % 24)
+    } else if hours > 0 {
         format!("{hours}h {mins}m")
     } else {
         format!("{mins}m")
@@ -228,6 +240,9 @@ mod tests {
         assert_eq!(format_span(Duration::minutes(45)), "45m");
         assert_eq!(format_span(Duration::minutes(135)), "2h 15m");
         assert_eq!(format_span(Duration::hours(9)), "9h 0m");
+        assert_eq!(format_span(Duration::minutes(23 * 60 + 59)), "23h 59m");
+        assert_eq!(format_span(Duration::hours(24)), "1d 0h 0m");
+        assert_eq!(format_span(Duration::minutes(72 * 60 + 9)), "3d 0h 9m");
     }
 
     #[test]
@@ -246,6 +261,7 @@ mod tests {
         let wake = Local.with_ymd_and_hms(2026, 12, 9, 8, 0, 0).unwrap();
         let sched = Schedule {
             start_at: None,
+            for_start: None,
             wake,
             run_minutes: 90,
             retry_minutes: 45,
@@ -286,5 +302,20 @@ mod tests {
         let sched = Schedule::resolve(None, Some("90m"), None, 90, 45, now).unwrap();
         let line = sched.summary_line(later, 6, None);
         assert!(line.contains("(1h 30m)"), "{line}");
+
+        let half_past = Local.with_ymd_and_hms(2026, 12, 8, 17, 41, 35).unwrap();
+        let sched = Schedule::resolve(None, None, Some("19:41"), 90, 45, half_past).unwrap();
+        let line = sched.summary_line(half_past, 6, None);
+        assert!(line.contains("17:41 → 19:41 (2h 0m)"), "{line}");
+        let sched = Schedule::resolve(None, Some("2h"), None, 90, 45, half_past).unwrap();
+        let line = sched.summary_line(half_past + Duration::milliseconds(5), 6, None);
+        assert!(line.contains("17:41 → 19:41 (2h 0m)"), "{line}");
+
+        let before_boundary =
+            Local.with_ymd_and_hms(2026, 12, 8, 17, 41, 59).unwrap() + Duration::milliseconds(998);
+        let sched = Schedule::resolve(None, Some("2h"), None, 90, 45, before_boundary).unwrap();
+        let line = sched.summary_line(before_boundary + Duration::milliseconds(5), 6, None);
+        assert!(line.contains("17:41 → 19:41 (2h 0m)"), "{line}");
+        assert_eq!(sched.wake, before_boundary + Duration::hours(2));
     }
 }
