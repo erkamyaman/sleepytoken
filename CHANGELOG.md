@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `pin` compares the text ignoring case and repeated spaces, so `Write a haiku about tokens`, `write a haiku about tokens` and `Write a haiku  about tokens` are one pin: the second and third say `already pinned for tonight`, and the queue keeps the first spelling. `continue` folders are compared as before. Before, each was queued and the night made three tasks doing the same thing (#529, #544 by @streamlocal).
 - `sleepytoken report` and `replay` before the first night say `no night has run yet`, as they do with an empty out folder. Before, a missing out folder printed the OS error with the full path, like `no nights in ~/sleepytoken: No such file or directory (os error 2)` (#511, #534 by @Jackzigen).
 - On Windows, an agent npm installs as a native binary, like OpenCode, starts. Before, only a launcher that runs `node <script>` was started directly, so the `.cmd` of a native agent got the multi-line prompt, Rust refused it with `batch file arguments are invalid`, and every task failed (#471, #472 by @rithikbr1974-afk).
 - Org files are read whatever the case of their extension: `inbox.ORG` and `Plans.Org` are read like `todo.org`. Before, only a lower-case `.org` was read, so their tasks were not found. `.org_archive` files, `archive.org` and `<name>_archive.org` (in any case) are still left out (#353, #439 by @JuanMCanchala).
