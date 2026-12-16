@@ -457,7 +457,7 @@ mod tests {
         assert!(!hits(
             "aider",
             "The checkout now warns about insufficient credits before paying. Tests pass."
-        ), "The checkout now warns about insufficient credits before paying. Tests pass.");
+        ));
     }
 
     #[test]
@@ -479,7 +479,7 @@ mod tests {
         assert!(!hits(
             "goose",
             "The billing page now shows a Credits exhausted banner. Tests pass."
-        ), "The billing page now shows a Credits exhausted banner. Tests pass.");
+        ));
     }
 
     #[test]
