@@ -32,6 +32,23 @@ const REPO_NOTE_FILES: &[&str] = &[
     "PLAN.md",
 ];
 
+/// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` instead of `~/.claude` when that is
+/// set, so its project folders follow it, as the session folders do.
+fn claude_projects_dir(env: impl Fn(&str) -> Option<String>) -> PathBuf {
+    util::expand(&crate::agents::moved_home("~/.claude/projects", env))
+}
+
+/// The `memory` folder of each Claude project, wherever Claude keeps its files.
+fn claude_memory_dirs(env: impl Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let Ok(projects) = std::fs::read_dir(claude_projects_dir(env)) else {
+        return Vec::new();
+    };
+    projects
+        .flatten()
+        .map(|p| p.path().join("memory"))
+        .collect()
+}
+
 fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = cfg
         .sources
@@ -46,11 +63,7 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
                 &config_dir.join("obsidian/obsidian.json"),
             ));
         }
-        if let Ok(projects) = std::fs::read_dir(util::home().join(".claude/projects")) {
-            for p in projects.flatten() {
-                dirs.push(p.path().join("memory"));
-            }
-        }
+        dirs.extend(claude_memory_dirs(|key| std::env::var(key).ok()));
     }
     dirs.retain(|d| d.is_dir());
     dirs.sort();
@@ -59,6 +72,16 @@ fn note_dirs(cfg: &Config) -> Vec<PathBuf> {
     let mut seen = std::collections::HashSet::new();
     dirs.retain(|d| seen.insert(std::fs::canonicalize(d).unwrap_or_else(|_| d.clone())));
     dirs
+}
+
+/// Single Markdown files listed by name in `sources.markdown`, as `sources.org` takes them.
+fn note_files(cfg: &Config) -> Vec<PathBuf> {
+    cfg.sources
+        .markdown
+        .iter()
+        .map(|d| util::expand(d))
+        .filter(|p| p.is_file() && is_markdown(p))
+        .collect()
 }
 
 fn obsidian_vault_dirs(registry: &Path) -> Vec<PathBuf> {
@@ -213,6 +236,11 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
             }
         }
     }
+    for file in note_files(cfg) {
+        if util::modified_within(&file, max_age) {
+            files.push((file, None));
+        }
+    }
     for repo in repos {
         // List the folder and compare names without regard to case, so `todo.md` is read on any
         // disk, under the name it has there (#208).
@@ -231,26 +259,26 @@ pub fn markdown(cfg: &Config, repos: &[PathBuf]) -> (Vec<Item>, usize) {
         }
     }
     files.sort();
-    // The same file reached through a link (or under two configured folders) is read once.
-    // Keep the first spelling, but take the repository from a later duplicate that has
-    // one: a notes-folder link to a repository note must not drop its association.
-    let mut unique: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-    let mut index: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    // A file listed by name and also found in a listed folder is read once. When one of the
+    // entries carries its repo, the surviving entry keeps it, so the file's tasks keep their
+    // repo whichever spelling was found first.
+    let mut seen: std::collections::HashMap<PathBuf, usize> = std::collections::HashMap::new();
+    let mut deduped: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     for (path, repo) in files {
         let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        match index.get(&key).copied() {
-            Some(i) => {
-                if unique[i].1.is_none() {
-                    unique[i].1 = repo;
+        match seen.get(&key) {
+            Some(&at) => {
+                if deduped[at].1.is_none() {
+                    deduped[at].1 = repo;
                 }
             }
             None => {
-                index.insert(key, unique.len());
-                unique.push((path, repo));
+                seen.insert(key, deduped.len());
+                deduped.push((path, repo));
             }
         }
     }
-    let files = unique;
+    let files = deduped;
     let mut items = Vec::new();
     for (path, repo) in &files {
         let Some(body) = util::read_text(path, 2 * 1024 * 1024) else {
@@ -481,6 +509,33 @@ mod tests {
                 .arg(target)
                 .output()
                 .is_ok_and(|o| o.status.success());
+    }
+
+    #[test]
+    fn memory_folders_follow_claude_config_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let config = tmp.path().join("claude-config");
+        for project in ["-work-app", "-other-app"] {
+            std::fs::create_dir_all(config.join("projects").join(project).join("memory")).unwrap();
+        }
+        // A trailing slash on the moved home does not double up.
+        let moved = format!("{}/", config.display());
+        let env = |key: &str| (key == "CLAUDE_CONFIG_DIR").then(|| moved.clone());
+        assert_eq!(claude_projects_dir(env), config.join("projects"));
+        let mut dirs = claude_memory_dirs(env);
+        dirs.sort();
+        assert_eq!(
+            dirs,
+            [
+                config.join("projects/-other-app/memory"),
+                config.join("projects/-work-app/memory"),
+            ]
+        );
+        // Unset or blank, the usual folder.
+        let usual = util::home().join(".claude/projects");
+        assert_eq!(claude_projects_dir(|_| None), usual);
+        assert_eq!(claude_projects_dir(|_| Some(" ".into())), usual);
+        assert_eq!(claude_projects_dir(|_| Some("".into())), usual);
     }
 
     #[test]
@@ -792,6 +847,30 @@ mod tests {
         let (items, files) = markdown(&cfg, &[]);
         assert_eq!(files, 3);
         assert_eq!(items.len(), 3);
+    }
+
+    #[test]
+    fn a_single_markdown_file_listed_in_sources_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plans = tmp.path().join("plans");
+        std::fs::create_dir_all(&plans).unwrap();
+        let todo = plans.join("TODO.md");
+        std::fs::write(&todo, "- [ ] Write the release notes for the beta\n").unwrap();
+        let cfg: Config = toml::from_str(&format!(
+            "[sources]\nmarkdown = [{:?}]\n",
+            todo.display().to_string()
+        ))
+        .unwrap();
+        let (items, files) = markdown(&cfg, &[]);
+        assert_eq!((items.len(), files), (1, 1));
+        assert!(items[0].text.contains("release notes"));
+        assert_eq!(items[0].location, format!("{}:1", util::tilde(&todo)));
+
+        // Listed by name and also found in its repo, the file is still read once, and its
+        // tasks keep the repo.
+        let (items, files) = markdown(&cfg, std::slice::from_ref(&plans));
+        assert_eq!((items.len(), files), (1, 1));
+        assert_eq!(items[0].repo.as_deref(), Some(plans.as_path()));
     }
 
     #[test]
