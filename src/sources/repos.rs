@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 
 use super::Item;
 use crate::config::Config;
@@ -150,7 +150,9 @@ pub fn todos(repos: &[PathBuf], days: u32) -> Vec<Item> {
             };
             if file.contains("node_modules")
                 || file.contains("vendor/")
+                || file.contains("third_party/")
                 || file.ends_with(".min.js")
+                || file.ends_with(".min.css")
             {
                 continue;
             }
@@ -200,8 +202,16 @@ pub fn aider(repos: &[PathBuf], days: u32) -> (Vec<Item>, usize) {
         }
         found += 1;
         let body = util::read_tail(&path, 512 * 1024);
-        let when = util::mtime(&path).unwrap_or_else(Local::now);
+        // A request is as old as the session it was typed in. Lines before the first session
+        // header (the tail can start in the middle of a long file), or under a header whose time
+        // cannot be read, keep the file's modified time.
+        let modified = util::mtime(&path).unwrap_or_else(Local::now);
+        let mut when = modified;
         for line in body.lines() {
+            if let Some(started) = line.strip_prefix("# aider chat started at ") {
+                when = aider_session_start(started).unwrap_or(modified);
+                continue;
+            }
             let Some(text) = line.strip_prefix("#### ") else {
                 continue;
             };
@@ -220,6 +230,12 @@ pub fn aider(repos: &[PathBuf], days: u32) -> (Vec<Item>, usize) {
         }
     }
     (items, found)
+}
+
+/// The local time in aider's `# aider chat started at 2026-06-02 09:14:51` header.
+fn aider_session_start(text: &str) -> Option<DateTime<Local>> {
+    let started = NaiveDateTime::parse_from_str(text.trim(), "%Y-%m-%d %H:%M:%S").ok()?;
+    Local.from_local_datetime(&started).earliest()
 }
 
 #[cfg(test)]
@@ -449,6 +465,55 @@ mod tests {
     }
 
     #[test]
+    fn todos_skip_third_party_and_minified_css() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir_all(repo.join("third_party/zlib")).unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(dir)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+
+        git(&repo, &["init"]);
+        git(&repo, &["config", "user.email", "test@example.com"]);
+        git(&repo, &["config", "user.name", "Test"]);
+        std::fs::write(
+            repo.join("third_party/zlib/inflate.c"),
+            "/* TODO: handle a truncated stream at the end of the window */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("theme.min.css"),
+            "/* TODO: remove the legacy grid fallback for old browsers */\n",
+        )
+        .unwrap();
+        std::fs::write(
+            repo.join("main.rs"),
+            "// TODO: add exponential backoff for failed webhook requests\n",
+        )
+        .unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-m", "init"]);
+
+        let found = todos(std::slice::from_ref(&repo), 7);
+        assert_eq!(
+            found.len(),
+            1,
+            "expected only the main.rs TODO in {found:?}"
+        );
+        assert!(found[0].location.ends_with("main.rs:1"), "{found:?}");
+    }
+
+    #[test]
     fn todo_text_starts_at_the_marker_and_drops_a_closing_mark() {
         assert_eq!(
             todo_text("x = 1; # FIXME(me): handle the empty list here"),
@@ -470,5 +535,78 @@ mod tests {
             todo_text("/** TODO: drop the old grid after the launch **/ grid();"),
             "TODO: drop the old grid after the launch"
         );
+    }
+
+    fn aider_items(history: &str) -> (Vec<Item>, DateTime<Local>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("app");
+        std::fs::create_dir_all(&repo).unwrap();
+        let path = repo.join(".aider.chat.history.md");
+        std::fs::write(&path, history).unwrap();
+        let (items, found) = aider(&[repo], 30);
+        assert_eq!(found, 1);
+        (items, util::mtime(&path).unwrap())
+    }
+
+    fn day(when: DateTime<Local>) -> String {
+        when.format("%Y-%m-%d").to_string()
+    }
+
+    #[test]
+    fn aider_requests_are_dated_by_their_session_header() {
+        let (items, _) = aider_items(
+            "
+# aider chat started at 2026-06-02 09:14:51
+
+#### we should add a dark mode toggle to the settings page later
+
+# aider chat started at 2026-12-14 10:02:11
+
+#### add a retry to the upload, and later we should build an offline queue
+",
+        );
+        let found: Vec<(&str, String)> = items
+            .iter()
+            .map(|i| (i.text.as_str(), day(i.when)))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "we should add a dark mode toggle to the settings page later",
+                    "2026-06-02".to_string()
+                ),
+                (
+                    "add a retry to the upload, and later we should build an offline queue",
+                    "2026-12-14".to_string()
+                ),
+            ]
+        );
+        assert_eq!(
+            items[0].when.naive_local().to_string(),
+            "2026-06-02 09:14:51"
+        );
+    }
+
+    #[test]
+    fn aider_request_before_any_session_header_keeps_the_file_time() {
+        let (items, modified) = aider_items(
+            "#### we should add a dark mode toggle to the settings page later
+
+# aider chat started at 2026-06-02 09:14:51
+
+#### add a retry to the upload, and later we should build an offline queue
+",
+        );
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].when, modified);
+        assert_eq!(day(items[1].when), "2026-06-02");
+    }
+
+    #[test]
+    fn aider_session_start_is_read_as_local_time() {
+        let start = aider_session_start("2026-06-02 09:14:51").unwrap();
+        assert_eq!(start.naive_local().to_string(), "2026-06-02 09:14:51");
+        assert!(aider_session_start("yesterday").is_none());
     }
 }
