@@ -19,6 +19,12 @@ pub fn expand(path: &str) -> PathBuf {
     }
 }
 
+/// A relative folder made absolute against the current folder, so a path written down now still
+/// points at the same place when it is read from another folder. Left as is if that fails.
+pub fn absolute(path: PathBuf) -> PathBuf {
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 pub fn tilde(path: &Path) -> String {
     let home = home();
     match path.strip_prefix(&home) {
@@ -245,6 +251,18 @@ pub fn read_tail(path: &Path, bytes: u64) -> String {
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// The last `bytes` of `path` that end at `end`, so text appended after `end` was measured is left out.
+pub fn read_tail_before(path: &Path, end: u64, bytes: u64) -> String {
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let n = bytes.min(end);
+    let _ = file.seek(SeekFrom::Start(end - n));
+    let mut buf = Vec::new();
+    let _ = file.take(n).read_to_end(&mut buf);
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
 /// The text of `path`, or `None` when it is larger than `max_bytes`. The cap applies to the
 /// decompressed size of a `.zst` file too: a small archive must not expand without bound.
 pub fn read_text(path: &Path, max_bytes: u64) -> Option<String> {
@@ -429,6 +447,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn absolute_makes_a_relative_folder_absolute_and_keeps_an_absolute_one() {
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(absolute(PathBuf::from("nights")), cwd.join("nights"));
+        let abs = cwd.join("already");
+        assert_eq!(absolute(abs.clone()), abs);
+    }
+
+    #[test]
     fn expand_keeps_home_with_repeated_separators() {
         let home = home();
         assert_eq!(expand("~//nested/reports"), home.join("nested/reports"));
@@ -565,6 +591,19 @@ mod tests {
             std::fs::write(&cmd, &text).unwrap();
             assert_eq!(launcher(&cmd), [cmd.display().to_string()], "{text}");
         }
+    }
+
+    // A tool can append to the log after its length is read: the tail must end where the length was read.
+    #[test]
+    fn a_tail_ends_where_the_length_was_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("log.txt");
+        std::fs::write(&path, "the agent wrote this").unwrap();
+        let end = std::fs::metadata(&path).unwrap().len();
+        std::fs::write(&path, "the agent wrote this; error 429").unwrap();
+        assert_eq!(read_tail_before(&path, end, 9), "rote this");
+        assert_eq!(read_tail_before(&path, end, 100), "the agent wrote this");
+        assert_eq!(read_tail_before(&tmp.path().join("none"), end, 9), "");
     }
 
     #[test]
