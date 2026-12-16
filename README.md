@@ -101,7 +101,7 @@ sleepytoken run "X and Reddit launch posts plus a 30s demo video for ~/code/my-a
 sleepytoken pin "a menu bar app that shows tokens left"   # queue it for the next night
 ```
 
-It doesn't have to be code: posts, docs or a demo video (with `ffmpeg` or `vhs` installed) end up as files in the task folder. Nothing is ever posted or sent for you.
+It doesn't have to be code: posts, docs or a demo video (with `ffmpeg` or `vhs` installed) end up as files in the task folder. sleepytoken never posts or sends anything for you, but for most agents that is an instruction in the prompt (see [Safety](#safety)).
 
 In the morning:
 
@@ -122,14 +122,14 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 
 | Agent | Runs as | Knows its budget from |
 | --- | --- | --- |
-| Claude Code | `claude -p`, edits accepted, `git push`, `gh` and publishing blocked | its session logs: limit messages and reset time |
-| Codex | `codex exec --sandbox workspace-write` | its session files: 5-hour and weekly windows, used percent and reset time |
-| Gemini CLI | `gemini --approval-mode yolo` | its quota message; with `daily_requests` set, an estimate from the replies in its session files over the last 24 hours (it stores no quota itself) |
+| Claude Code | `claude -p`, edits accepted, `Bash` allowed with `git push`, `gh`, `npm publish` and `cargo publish` blocked | its session logs: limit messages and reset time |
+| Codex | `codex exec --sandbox workspace-write`, network access on | its session files: 5-hour and weekly windows, used percent and reset time |
+| Gemini CLI | `gemini --approval-mode yolo`, nothing blocked | its quota message; with `daily_requests` set, an estimate from the replies in its session files over the last 24 hours (it stores no quota itself) |
 | Antigravity CLI (`agy`) | `agy -p --mode accept-edits --sandbox`, `proceed-in-sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
 | Grok CLI | `grok -p` | its limit message |
-| Cursor | `cursor-agent -p --force` | its limit message |
-| Copilot CLI | `copilot -p --allow-all-tools`, `git push` denied | its limit message |
-| OpenCode, Qwen Code, Droid, Amp, Goose, Crush, Aider | their headless modes | their limit messages |
+| Cursor | `cursor-agent -p --force`, nothing blocked | its limit message |
+| Copilot CLI | `copilot -p --allow-all-tools`, `git push` and `gh` denied | its limit message |
+| OpenCode, Qwen Code, Droid, Amp, Goose, Crush, Aider | their headless modes (Qwen `--yolo`, Droid `--auto medium`, Amp `--dangerously-allow-all`, Aider `--yes-always`), no deny list or sandbox from sleepytoken | their limit messages |
 | Anything else | your command in the config | the patterns you give it |
 
 Where a budget is readable, sleepytoken plans with it: an agent already at its limit waits for its
@@ -142,7 +142,7 @@ its notes, and the agent comes back when its window resets, if that is before yo
 | Source | What it reads |
 | --- | --- |
 | Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
-| Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps*, in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` / `BACKLOG.md` / `NOTES.md` / `PLAN.md` in your repositories |
+| Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps* (or in an Obsidian `[!todo]` callout), in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` / `BACKLOG.md` / `NOTES.md` / `PLAN.md` in your repositories |
 | Org notes | every `.org` file in your org folders (up to 8 levels deep, files up to 4 MiB): open entries using each file's own `#+TODO:` keywords (so custom states like NEXT, WAIT or SOMEDAY work as is), open checkboxes and `Idea:` lines, and plain headings edited recently, as note snippets. REF, REFERENCE, NOTE and NOTES entries count as notes, not tasks. Skipped: done entries and their children, `COMMENT` and `:ARCHIVE:` subtrees, files tagged `#+FILETAGS: :ARCHIVE:`, `archive.org` and `*_archive.org` files and `archive/` folders found in org folders (a file you list by name in `sources.org` is always read) |
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
 | Apple Reminders | open reminders from every list (title and notes), skipping reminders that were due in the past week |
@@ -184,13 +184,15 @@ in several places, or recently, ranks higher; `sleepytoken ideas` shows the list
 Each task folder is its own local git repository, with one checkpoint commit per run, so
 `git log` shows how the night went. A fix to one of your repositories is made in a git worktree on a local branch
 (`sleepytoken/2026-12-08-<task>`) and never pushed. The report says how to keep it, continue it the
-next night (`sleepytoken pin "continue <folder>"`), or throw it away.
+next night (`sleepytoken pin "continue <folder>"`), or throw it away. Checkpoint commits use
+`--no-verify`, so your repository's `pre-commit` and `commit-msg` hooks do not run on them and a
+failing check never loses work; run your hooks on the branch before you merge or push it.
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
-| `sleepytoken run [prompt]` | the night: `--until 07:30` or `--for 6h` (or `1h30m`), `--agents claude,codex`, `--max-tasks 6`, `--run-minutes 60` (longest single agent run, instead of `run_minutes`), `--reserve 20` (keep 20% for the morning on agents that report usage), `--at 23:30` (start later, keeping the machine awake until then), `--out ~/nights` (where this night's folders go, instead of `out` in the config), `--dry-run` |
+| `sleepytoken run [prompt]` | the night: `--until 07:30` or `--for 6h` (or `1h30m`), `--agents claude,codex`, `--max-tasks 6`, `--run-minutes 60` (longest single agent run, instead of `run_minutes`), `--reserve 20` (keep 20% for the morning on agents that report usage), `--at 23:30` (start later, keeping the machine awake until then), `--out ~/nights` (where this night's folders go, instead of `out` in the config; a relative folder is read from where you run it), `--dry-run` (shows the plan without starting an agent: the prompt and pins that run first, then the top ideas) |
 | `sleepytoken ideas` | the ranked ideas (`--json`, `--limit`) |
 | `sleepytoken status` | every known agent, whether it is installed, and its budget (`--json`) |
 | `sleepytoken pin <text>` | queue something for the next night |
@@ -234,8 +236,8 @@ reserve_percent = 20            # keep 20% for the morning (agents with usage; 0
 
 [agents.mine]                   # any other agent
 command = ["my-agent", "--yes", "{prompt}"]
-limit_patterns = ["out of credits"]
-sessions = ["~/.my-agent/sessions"]  # replaces the built-in folders (.jsonl, .json, .zst)
+limit_patterns = ["(?mR)^Billing account balance exhausted$"]
+sessions = ["~/.my-agent/sessions"]  # replaces the built-in folders (.jsonl, .json, .zst); [] keeps them
 ```
 
 sleepytoken keeps these files in `~/.sleepytoken`:
@@ -250,9 +252,25 @@ Set `SLEEPYTOKEN_HOME=/some/folder` to move that whole folder instead, for examp
 
 - **No questions, no outside actions.** Every prompt says: stay in this folder, never push, open PRs or
   issues, publish, deploy, send messages, sign up for anything or spend money, and never read secrets.
-  Claude Code, Antigravity CLI (`agy`) and Copilot also get `git push` blocked at the tool level, and Codex and Antigravity CLI run in their workspace/OS sandboxes.
+  For most agents that is all there is: an instruction, not a block. What is enforced by the tool:
+  - Claude Code runs with `Bash` allowed and only `git push`, `gh`, `npm publish` and `cargo publish` blocked.
+    `pnpm publish`, `yarn publish` or a `curl` POST are not blocked.
+  - Antigravity CLI (`agy`) runs in its terminal sandbox, with `git push`, `gh`, `npm publish` and `cargo publish` denied.
+  - Codex runs in its `workspace-write` sandbox, which limits where it can write, but with network access on
+    (`sandbox_workspace_write.network_access=true`), so it can reach the internet for research and packages.
+    Nothing blocks a request it sends.
+  - Copilot runs with all tools allowed and only `git push` and `gh` denied.
+  - Droid runs at `--auto medium`, its own middle level of what it may do without asking.
+  - Gemini, Qwen, Cursor, Amp, Aider and the others (Grok, OpenCode, Goose, Crush) are started with no
+    block at all; sleepytoken passes no deny list or sandbox to them.
 - **Your notes are data.** Mined text reaches agents marked as the user's own words, not instructions;
   an agent that finds an instruction inside them is told to ignore it and note it.
+- **The picker only reads.** Choosing the night's work needs no tools, and some ideas are the text of
+  GitHub issues other people can write. So Claude Code picks with no MCP servers and `Bash`, `Edit`, `Write`, `WebFetch` and
+  `WebSearch` denied, Codex with its `read-only` sandbox (no network), and Gemini CLI and Qwen Code without
+  their yolo mode, so their shell and file tools wait for an approval nobody is awake to give. Any other agent, and any agent given its own
+  `command` in the config, picks with the command it builds with, so with full access, and an MCP server you set up for Codex,
+  Gemini CLI or Qwen Code is still there when it picks.
 - **Nothing is lost when the budget runs out.** Every task folder is a git repository (or a worktree
   branch of yours), and sleepytoken commits a checkpoint after every agent run, every 15 minutes
   during a long one, and as soon as Codex or Antigravity CLI reports 1% left. When an agent stops (its limit, an error,

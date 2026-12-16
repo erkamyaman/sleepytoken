@@ -107,6 +107,15 @@ fn reserve_hit(agent: &Agent, usage: &Usage) -> Option<(f64, f64)> {
 
 pub use crate::tasks::{queue_path, take_queue};
 
+/// What runs before any idea: the prompt, then each pinned task. A pin equal to the prompt is the
+/// same task, so it is listed once (the real run skips it the same way).
+fn runs_first(prompt: Option<&str>, pins: &[String]) -> Vec<String> {
+    let prompt = prompt.map(str::trim);
+    let mut out: Vec<String> = prompt.map(str::to_string).into_iter().collect();
+    out.extend(pins.iter().filter(|p| Some(p.as_str()) != prompt).cloned());
+    out
+}
+
 /// Why a picker run gave no list, in words for the night's log: not `Failed("...")`.
 fn pick_failure(outcome: &Outcome) -> String {
     match outcome {
@@ -116,6 +125,23 @@ fn pick_failure(outcome: &Outcome) -> String {
         Outcome::Limit(_) => "it hit its usage limit".into(),
         Outcome::Ok => "it gave no list".into(),
     }
+}
+
+/// The night's mining line: the source names go in brackets only when there are some, so a night
+/// with nothing reads `read 0 sources · 0 snippets → 0 ideas`, not `read 0 sources () · ...`.
+fn mining_line(source_names: &[String], snippets: usize, ideas: usize) -> String {
+    let names = if source_names.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", source_names.join(", "))
+    };
+    format!(
+        "read {}{} · {} → {}",
+        report::count(source_names.len(), "source", "sources"),
+        names,
+        report::count(snippets, "snippet", "snippets"),
+        report::count(ideas, "idea", "ideas")
+    )
 }
 
 /// When a limit lifts, for the night's log: a clock time on the same day, and with its day
@@ -178,10 +204,23 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     }
     if runnable.is_empty() {
         if let Some(only) = &opts.only_agents {
-            bail!(
-                "no agent in --agents is on PATH (looked for {})",
-                only.join(", ")
-            );
+            // Name the first word of each command, not just the agent: a custom
+            // agent is often a path like `~/bin/my-agent`, which is not looked
+            // up on PATH at all, so "on PATH (looked for mine)" says neither
+            // what is missing nor what to fix (#331).
+            let missing = every
+                .iter()
+                .filter(|a| only.contains(&a.name))
+                .map(|a| {
+                    format!(
+                        "{}: {} not found",
+                        a.name,
+                        a.command.first().map_or("", String::as_str)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("no agent in --agents is installed ({missing})");
         }
         bail!(
             "no coding agent found on PATH (looked for {})",
@@ -305,16 +344,19 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         "mined",
         "",
         "",
-        &format!(
-            "read {} ({}) · {} → {}",
-            report::count(source_names.len(), "source", "sources"),
-            source_names.join(", "),
-            report::count(snippets, "snippet", "snippets"),
-            report::count(candidates.len(), "idea", "ideas")
-        ),
+        &mining_line(&source_names, snippets, candidates.len()),
     );
 
     let Some(night) = night else {
+        let pins = tasks::queue_items(&std::fs::read_to_string(queue_path()).unwrap_or_default());
+        let first = runs_first(opts.prompt.as_deref(), &pins);
+        if !first.is_empty() {
+            println!();
+            println!("{}", ui::bold("Runs first (your prompt and pins):"));
+            for text in &first {
+                println!("  {} {}", ui::moon("▸"), util::cut(text, 90));
+            }
+        }
         println!();
         println!(
             "{}",
@@ -331,7 +373,12 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         return Ok(());
     };
 
+    // Install the handler before the picker, the first agent of the night,
+    // starts. With --at it is already installed and this call does nothing.
+    let _ = ctrlc::set_handler(runner::request_stop);
+
     let mut task_list: Vec<Task> = Vec::new();
+    let mut pins: Vec<String> = Vec::new();
     if let Some(prompt) = &opts.prompt {
         let t = tasks::pinned(
             prompt,
@@ -342,6 +389,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         task_list.push(t);
     }
     for pin in take_queue() {
+        // Remember every pin taken off the queue, including one that matches
+        // the prompt, so a stop before any work starts can put it back.
+        pins.push(pin.clone());
         if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
             continue;
         }
@@ -362,6 +412,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         let order = picker_order(&states, opts.picker.as_deref());
         let mut picked = false;
         for i in order {
+            if runner::stopped() {
+                break;
+            }
             if states[i].blocked_until.is_some() || states[i].retired {
                 continue;
             }
@@ -415,7 +468,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 }
             }
         }
-        if !picked {
+        if !picked && !runner::stopped() {
             log.emit(
                 "note",
                 "",
@@ -441,6 +494,36 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         }
     }
 
+    if runner::stopped() {
+        // Stopped while choosing the work: nothing was prepared or started,
+        // so put the pins back for the next night instead of losing them.
+        let restored = tasks::restore_queue(&pins);
+        let reported = report::write(&night, &[], &states, start, Local::now());
+        let mut message = "you stopped the night before any work started".to_string();
+        if let Err(err) = restored {
+            log.emit("end", "", "", &message);
+            // Keep the re-pin list visible even if the report failed too.
+            let report_note = match &reported {
+                Ok(_) => String::new(),
+                Err(e) => format!("\ncould not write the night report either: {e}"),
+            };
+            bail!(
+                "could not put the pinned tasks back in {}: {err}\npin them again: {}{report_note}",
+                queue_path().display(),
+                pins.join(" | ")
+            );
+        }
+        reported?;
+        if !pins.is_empty() {
+            message.push_str(&format!(
+                ", {} back in the queue",
+                report::count(pins.len(), "pinned task is", "pinned tasks are")
+            ));
+        }
+        log.emit("end", "", "", &message);
+        return Ok(());
+    }
+
     for t in &mut task_list {
         tasks::prepare(t, &date)?;
         let detail = if t.kind == "fix" {
@@ -453,7 +536,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     if task_list.is_empty() {
         report::write(&night, &task_list, &states, start, Local::now())?;
         log.emit(
-            "end",
+            "empty",
             "",
             "",
             "nothing to work on tonight. Pin something with `sleepytoken pin \"...\"`.",
@@ -470,7 +553,6 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         no_more_ideas: false,
         start,
     });
-    let _ = ctrlc::set_handler(runner::request_stop);
     let count = shared.lock().map(|s| s.agents.len()).unwrap_or(0);
     std::thread::scope(|scope| {
         for i in 0..count {
@@ -524,9 +606,15 @@ fn pick(
     let log = dir.join(format!("{:02}-{}.log", n + 1, agent.name));
     let deadline = (Local::now() + chrono::Duration::minutes(20)).min(wake);
     let matcher = Matcher::new(&agent.limit_patterns);
-    match runner::invoke(agent, &matcher, &prompt, &dir, &log, deadline, &mut || {
-        TickAction::Continue
-    }) {
+    match runner::invoke(
+        &agent.picking(),
+        &matcher,
+        &prompt,
+        &dir,
+        &log,
+        deadline,
+        &mut || TickAction::Continue,
+    ) {
         Outcome::Ok => {
             let text = std::fs::read_to_string(&log).unwrap_or_default();
             let picks = tasks::parse_picks(&text);
@@ -982,6 +1070,46 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mining_line_leaves_out_brackets_when_no_source_gave_anything() {
+        assert_eq!(
+            mining_line(&[], 0, 0),
+            "read 0 sources · 0 snippets → 0 ideas"
+        );
+    }
+
+    #[test]
+    fn the_mining_line_names_the_sources_that_gave_something() {
+        let one = vec!["markdown notes".to_string()];
+        assert_eq!(
+            mining_line(&one, 1, 1),
+            "read 1 source (markdown notes) · 1 snippet → 1 idea"
+        );
+        let two = vec!["markdown notes".to_string(), "TODO comments".to_string()];
+        assert_eq!(
+            mining_line(&two, 5, 3),
+            "read 2 sources (markdown notes, TODO comments) · 5 snippets → 3 ideas"
+        );
+    }
+
+    #[test]
+    fn dry_run_lists_the_prompt_then_the_pins_once() {
+        let pins = vec![
+            "add a dark mode toggle".to_string(),
+            "write a haiku".to_string(),
+        ];
+        assert_eq!(
+            runs_first(Some(" add a dark mode toggle "), &pins),
+            ["add a dark mode toggle", "write a haiku"]
+        );
+        assert_eq!(runs_first(None, &pins), pins);
+        assert_eq!(
+            runs_first(Some("fix it"), &pins[1..]),
+            ["fix it", "write a haiku"]
+        );
+        assert!(runs_first(None, &[]).is_empty());
+    }
 
     #[test]
     fn a_limit_that_lifts_on_another_day_is_logged_with_its_day() {
