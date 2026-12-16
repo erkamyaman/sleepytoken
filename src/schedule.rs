@@ -6,6 +6,7 @@ use crate::util;
 #[derive(Debug, Clone)]
 pub struct Schedule {
     pub start_at: Option<DateTime<Local>>,
+    for_start: Option<DateTime<Local>>,
     pub wake: DateTime<Local>,
     pub run_minutes: u64,
     pub retry_minutes: u64,
@@ -83,8 +84,14 @@ impl Schedule {
             (None, Some(t)) => wake_at(t, anchor)?,
             (None, None) => wake_at("08:00", anchor)?,
         };
+        let for_start = if start_at.is_none() && for_.is_some() {
+            Some(anchor)
+        } else {
+            None
+        };
         Ok(Self {
             start_at,
+            for_start,
             wake,
             run_minutes,
             retry_minutes,
@@ -112,7 +119,7 @@ impl Schedule {
         max_tasks: usize,
         reserve_override: Option<f64>,
     ) -> String {
-        let anchor = self.start_at.unwrap_or(now);
+        let anchor = self.start_at.or(self.for_start).unwrap_or(now);
         // Count the span between the displayed start and wake minutes so the
         // times and span agree for both `--for` (#145) and `--until` started
         // past the half minute (#517).
@@ -249,6 +256,7 @@ mod tests {
         let wake = Local.with_ymd_and_hms(2026, 12, 9, 8, 0, 0).unwrap();
         let sched = Schedule {
             start_at: None,
+            for_start: None,
             wake,
             run_minutes: 90,
             retry_minutes: 45,
@@ -297,5 +305,12 @@ mod tests {
         let sched = Schedule::resolve(None, Some("2h"), None, 90, 45, half_past).unwrap();
         let line = sched.summary_line(half_past + Duration::milliseconds(5), 6, None);
         assert!(line.contains("17:41 → 19:41 (2h 0m)"), "{line}");
+
+        let before_boundary =
+            Local.with_ymd_and_hms(2026, 12, 8, 17, 41, 59).unwrap() + Duration::milliseconds(998);
+        let sched = Schedule::resolve(None, Some("2h"), None, 90, 45, before_boundary).unwrap();
+        let line = sched.summary_line(before_boundary + Duration::milliseconds(5), 6, None);
+        assert!(line.contains("17:41 → 19:41 (2h 0m)"), "{line}");
+        assert_eq!(sched.wake, before_boundary + Duration::hours(2));
     }
 }
