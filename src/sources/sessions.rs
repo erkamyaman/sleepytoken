@@ -286,7 +286,8 @@ fn absorb_line(line: &str, session: &mut Session) {
         || line.contains("\"USER_INPUT\"")
         || line.contains("\"PLANNER_RESPONSE\"")
         || line.contains("\"session_meta\"")
-        || (session.cwd.is_none() && line.contains("\"cwd\""));
+        || (session.cwd.is_none()
+            && (line.contains("\"cwd\"") || line.contains("\"working_dir\"")));
     if !interesting || line.contains("\"isSidechain\":true") {
         return;
     }
@@ -305,7 +306,15 @@ fn absorb_line(line: &str, session: &mut Session) {
             return;
         }
         if session.cwd.is_none()
-            && let Some(cwd) = find_str(&value, "cwd", 0)
+            && let Some(cwd) = find_str(&value, "cwd", 0).or_else(|| {
+                // Goose session header only: a line with no role/type is
+                // metadata, not a message or tool record.
+                let header = value.get("role").is_none() && value.get("type").is_none();
+                value
+                    .get("working_dir")
+                    .and_then(Value::as_str)
+                    .filter(|d| header && !d.is_empty())
+            })
         {
             session.cwd = Some(PathBuf::from(cwd));
         }
@@ -451,6 +460,8 @@ pub fn clean_text(text: &str) -> String {
         "The summarized conversation",
         "Your response above was cut off",
         "Tool loaded",
+        // Codex writes a repository's AGENTS.md into the session as a user message.
+        "# AGENTS.md instructions for ",
     ];
     if trimmed.chars().count() < 16 || noise.iter().any(|n| trimmed.starts_with(n)) {
         return String::new();
@@ -525,6 +536,52 @@ mod tests {
     }
 
     #[test]
+    fn reads_goose_jsonl_working_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"id":"s1","working_dir":"/home/me/app","name":"New session","created_at":"2026-12-14T08:00:00Z"}"#,
+            r#"{"role":"user","created":1,"content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+            r#"{"role":"assistant","created":2,"content":[{"type":"text","text":"Added the toggle in settings.tsx."}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "g.jsonl", &body)).unwrap();
+        assert_eq!(s.users, ["add a dark mode toggle to the settings page"]);
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+    }
+
+    #[test]
+    fn goose_working_dir_ignored_on_tool_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"role":"tool","working_dir":"/tmp/output/task"}"#,
+            r#"{"type":"tool_use","working_dir":"/tmp/output/task"}"#,
+            r#"{"role":"user","cwd":"/home/me/app","content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "t.jsonl", &body)).unwrap();
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+    }
+
+    #[test]
+    fn goose_working_dir_is_top_level_and_non_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = [
+            r#"{"payload":{"working_dir":"/tmp/output/task"}}"#,
+            r#"{"role":"user","cwd":"/home/me/app","content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "n.jsonl", &body)).unwrap();
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+        let body = [
+            r#"{"id":"s1","working_dir":""}"#,
+            r#"{"role":"user","cwd":"/home/me/app","content":[{"type":"text","text":"add a dark mode toggle to the settings page"}]}"#,
+        ]
+        .join("\n");
+        let s = read_file(&write(dir.path(), "e.jsonl", &body)).unwrap();
+        assert_eq!(s.cwd.as_deref(), Some(Path::new("/home/me/app")));
+    }
+
+    #[test]
     fn reads_claude_jsonl() {
         let dir = tempfile::tempdir().unwrap();
         let body = [
@@ -561,6 +618,7 @@ mod tests {
         let summary = r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"An older reply kept in the summary."}]}"#;
         let body = [
             r#"{"type":"session_meta","payload":{"cwd":"/tmp/y","id":"1","source":"cli"}}"#.to_string(),
+            r##"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /tmp/y\n\n<INSTRUCTIONS>\nUse pnpm, not npm.\n</INSTRUCTIONS>"}]}}"##.to_string(),
             r#"{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>x</environment_context>"}]}}"#.to_string(),
             format!(r#"{{"type":"response_item","payload":{ask}}}"#),
             format!(r#"{{"type":"response_item","payload":{idea}}}"#),
