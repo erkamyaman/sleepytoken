@@ -178,10 +178,23 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     }
     if runnable.is_empty() {
         if let Some(only) = &opts.only_agents {
-            bail!(
-                "no agent in --agents is on PATH (looked for {})",
-                only.join(", ")
-            );
+            // Name the first word of each command, not just the agent: a custom
+            // agent is often a path like `~/bin/my-agent`, which is not looked
+            // up on PATH at all, so "on PATH (looked for mine)" says neither
+            // what is missing nor what to fix (#331).
+            let missing = every
+                .iter()
+                .filter(|a| only.contains(&a.name))
+                .map(|a| {
+                    format!(
+                        "{}: {} not found",
+                        a.name,
+                        a.command.first().map_or("", String::as_str)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            bail!("no agent in --agents is installed ({missing})");
         }
         bail!(
             "no coding agent found on PATH (looked for {})",
@@ -331,7 +344,12 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         return Ok(());
     };
 
+    // Install the handler before the picker, the first agent of the night,
+    // starts. With --at it is already installed and this call does nothing.
+    let _ = ctrlc::set_handler(runner::request_stop);
+
     let mut task_list: Vec<Task> = Vec::new();
+    let mut pins: Vec<String> = Vec::new();
     if let Some(prompt) = &opts.prompt {
         let t = tasks::pinned(
             prompt,
@@ -342,6 +360,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         task_list.push(t);
     }
     for pin in take_queue() {
+        // Remember every pin taken off the queue, including one that matches
+        // the prompt, so a stop before any work starts can put it back.
+        pins.push(pin.clone());
         if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
             continue;
         }
@@ -362,6 +383,9 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         let order = picker_order(&states, opts.picker.as_deref());
         let mut picked = false;
         for i in order {
+            if runner::stopped() {
+                break;
+            }
             if states[i].blocked_until.is_some() || states[i].retired {
                 continue;
             }
@@ -415,7 +439,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 }
             }
         }
-        if !picked {
+        if !picked && !runner::stopped() {
             log.emit(
                 "note",
                 "",
@@ -439,6 +463,36 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
                 task_list.push(t);
             }
         }
+    }
+
+    if runner::stopped() {
+        // Stopped while choosing the work: nothing was prepared or started,
+        // so put the pins back for the next night instead of losing them.
+        let restored = tasks::restore_queue(&pins);
+        let reported = report::write(&night, &[], &states, start, Local::now());
+        let mut message = "you stopped the night before any work started".to_string();
+        if let Err(err) = restored {
+            log.emit("end", "", "", &message);
+            // Keep the re-pin list visible even if the report failed too.
+            let report_note = match &reported {
+                Ok(_) => String::new(),
+                Err(e) => format!("\ncould not write the night report either: {e}"),
+            };
+            bail!(
+                "could not put the pinned tasks back in {}: {err}\npin them again: {}{report_note}",
+                queue_path().display(),
+                pins.join(" | ")
+            );
+        }
+        reported?;
+        if !pins.is_empty() {
+            message.push_str(&format!(
+                ", {} back in the queue",
+                report::count(pins.len(), "pinned task is", "pinned tasks are")
+            ));
+        }
+        log.emit("end", "", "", &message);
+        return Ok(());
     }
 
     for t in &mut task_list {
@@ -470,7 +524,6 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         no_more_ideas: false,
         start,
     });
-    let _ = ctrlc::set_handler(runner::request_stop);
     let count = shared.lock().map(|s| s.agents.len()).unwrap_or(0);
     std::thread::scope(|scope| {
         for i in 0..count {

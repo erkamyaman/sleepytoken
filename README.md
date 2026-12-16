@@ -128,7 +128,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 | Antigravity CLI (`agy`) | `agy -p --mode accept-edits --sandbox`, `proceed-in-sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
 | Grok CLI | `grok -p` | its limit message |
 | Cursor | `cursor-agent -p --force` | its limit message |
-| Copilot CLI | `copilot -p --allow-all-tools`, `git push` denied | its limit message |
+| Copilot CLI | `copilot -p --allow-all-tools`, `git push` and `gh` denied | its limit message |
 | OpenCode, Qwen Code, Droid, Amp, Goose, Crush, Aider | their headless modes | their limit messages |
 | Anything else | your command in the config | the patterns you give it |
 
@@ -184,7 +184,9 @@ in several places, or recently, ranks higher; `sleepytoken ideas` shows the list
 Each task folder is its own local git repository, with one checkpoint commit per run, so
 `git log` shows how the night went. A fix to one of your repositories is made in a git worktree on a local branch
 (`sleepytoken/2026-12-08-<task>`) and never pushed. The report says how to keep it, continue it the
-next night (`sleepytoken pin "continue <folder>"`), or throw it away.
+next night (`sleepytoken pin "continue <folder>"`), or throw it away. Checkpoint commits use
+`--no-verify`, so your repository's `pre-commit` and `commit-msg` hooks do not run on them and a
+failing check never loses work; run your hooks on the branch before you merge or push it.
 
 ## Commands
 
@@ -234,7 +236,7 @@ reserve_percent = 20            # keep 20% for the morning (agents with usage; 0
 
 [agents.mine]                   # any other agent
 command = ["my-agent", "--yes", "{prompt}"]
-limit_patterns = ["out of credits"]
+limit_patterns = ["(?mR)^Billing account balance exhausted$"]
 sessions = ["~/.my-agent/sessions"]  # replaces the built-in folders (.jsonl, .json, .zst)
 ```
 
@@ -250,7 +252,7 @@ Set `SLEEPYTOKEN_HOME=/some/folder` to move that whole folder instead, for examp
 
 - **No questions, no outside actions.** Every prompt says: stay in this folder, never push, open PRs or
   issues, publish, deploy, send messages, sign up for anything or spend money, and never read secrets.
-  Claude Code, Antigravity CLI (`agy`) and Copilot also get `git push` blocked at the tool level, and Codex and Antigravity CLI run in their workspace/OS sandboxes.
+  Claude Code, Antigravity CLI (`agy`) and Copilot also get `git push` and `gh` blocked at the tool level, and Codex and Antigravity CLI run in their workspace/OS sandboxes.
 - **Your notes are data.** Mined text reaches agents marked as the user's own words, not instructions;
   an agent that finds an instruction inside them is told to ignore it and note it.
 - **Nothing is lost when the budget runs out.** Every task folder is a git repository (or a worktree
