@@ -456,16 +456,22 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         // Stopped while choosing the work: nothing was prepared or started,
         // so put the pins back for the next night instead of losing them.
         let restored = tasks::restore_queue(&pins);
-        report::write(&night, &[], &states, start, Local::now())?;
+        let reported = report::write(&night, &[], &states, start, Local::now());
         let mut message = "you stopped the night before any work started".to_string();
         if let Err(err) = restored {
             log.emit("end", "", "", &message);
+            // Keep the re-pin list visible even if the report failed too.
+            let report_note = match &reported {
+                Ok(_) => String::new(),
+                Err(e) => format!("\ncould not write the night report either: {e}"),
+            };
             bail!(
-                "could not put the pinned tasks back in {}: {err}\npin them again: {}",
+                "could not put the pinned tasks back in {}: {err}\npin them again: {}{report_note}",
                 queue_path().display(),
                 pins.join(" | ")
             );
         }
+        reported?;
         if !pins.is_empty() {
             message.push_str(&format!(
                 ", {} back in the queue",
