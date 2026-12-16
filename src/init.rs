@@ -222,7 +222,8 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(parent)?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
     }
     if !force {
         let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
@@ -233,10 +234,14 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
                     util::tilde(path)
                 );
             }
-            Err(err) => return Err(err.into()),
+            Err(err) => {
+                return Err(err).with_context(|| format!("writing {}", path.display()));
+            }
         };
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         return Ok(());
     }
 
@@ -250,9 +255,15 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
         std::process::id()
     ));
     let write_res = (|| -> Result<()> {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-        file.write_all(rendered.as_bytes())?;
-        file.flush()?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.write_all(rendered.as_bytes())
+            .with_context(|| format!("writing {}", path.display()))?;
+        file.flush()
+            .with_context(|| format!("writing {}", path.display()))?;
         Ok(())
     })();
     if let Err(err) = write_res {
@@ -261,7 +272,7 @@ fn write_config_file(path: &Path, rendered: &str, force: bool) -> Result<()> {
     }
     if let Err(err) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
-        return Err(err.into());
+        return Err(err).with_context(|| format!("writing {}", path.display()));
     }
     Ok(())
 }
@@ -361,12 +372,22 @@ fn format_show_with(
         cfg.save_at_percent.unwrap_or(1.0),
     ));
     if let Some(picker) = &cfg.picker {
-        // A picker that names no agent is passed over at night: the usual order picks instead.
-        let known = agents::all(cfg).iter().any(|a| &a.name == picker);
-        let note = if known {
-            String::new()
+        // A picker that cannot run is passed over at night: the usual order picks instead.
+        // `agents::all` leaves out disabled agents, so check the config first: a picker
+        // turned off is disabled, not unknown. A table that is neither a built-in nor
+        // has a command names no agent at all, even when it says `enabled = false`.
+        let over = cfg.agents.get(picker);
+        let disabled = over.is_some_and(|o| o.enabled == Some(false))
+            && (agents::is_builtin(picker)
+                || over.is_some_and(|o| o.command.as_ref().is_some_and(|cmd| !cmd.is_empty())));
+        let note = if disabled {
+            format!(" {}", ui::amber("(disabled, not used)"))
         } else {
-            format!(" {}", ui::amber("(unknown agent, not used)"))
+            match agents::all(cfg).iter().find(|a| &a.name == picker) {
+                Some(agent) if agent.path.is_some() => String::new(),
+                Some(_) => format!(" {}", ui::amber("(not installed, not used)")),
+                None => format!(" {}", ui::amber("(unknown agent, not used)")),
+            }
         };
         lines.push(format!("  {} {picker}{note}", ui::bold("picker")));
     }
@@ -391,12 +412,24 @@ fn format_show_with(
         "jira",
     ];
     let agents = agents::all(cfg);
+    // `agents::all` leaves out agents turned off in the config, so check for those
+    // separately: they are real agents, not unknown sources (#316). A table that is
+    // neither a built-in agent nor has a command is not an agent at all.
+    let disabled_agent = |name: &str| {
+        cfg.agents.get(name).is_some_and(|over| {
+            over.enabled == Some(false)
+                && (agents::is_builtin(name)
+                    || over.command.as_ref().is_some_and(|cmd| !cmd.is_empty()))
+        })
+    };
     let marked = |names: &[String]| {
         names
             .iter()
             .map(|name| {
                 if SOURCES.contains(&name.as_str()) || agents.iter().any(|a| &a.name == name) {
                     name.clone()
+                } else if disabled_agent(name) {
+                    format!("{name} {}", ui::amber("(agent disabled)"))
                 } else {
                     format!("{name} {}", ui::amber("(unknown source)"))
                 }
@@ -467,17 +500,41 @@ fn format_show_with(
             if let Some(daily) = over.daily_requests
                 && daily > 0
             {
-                notes.push(format!("{daily} requests/day"));
+                // Only Gemini's usage reader reads `daily_requests` (#318), so say so
+                // instead of showing it as applied on every other agent. Decide by the
+                // configured usage kind, not `agents::all`: that drops disabled agents,
+                // so a disabled gemini would be flagged as not reading it.
+                let read = agents::usage_kind(name) == UsageKind::Gemini;
+                if read {
+                    notes.push(format!("{daily} requests/day"));
+                } else {
+                    notes.push(format!(
+                        "{daily} requests/day {}",
+                        ui::amber("(not used: only gemini reads it)")
+                    ));
+                }
             }
             if let Some(r) = over.reserve_percent {
                 notes.push(format!("reserve {r}%"));
             }
+            // A command that cannot be found never runs, so mark it like a missing folder
+            // (#321): `agents::all` already leaves such an agent's `path` empty.
+            let mut command_not_found = None;
             match over.command.as_deref() {
                 Some([]) if agents::is_builtin(name) => {
                     notes.push("empty command, the default is used".to_string());
                 }
                 Some([]) | None => {}
-                Some(_) => notes.push("custom command".to_string()),
+                Some(cmd) => {
+                    notes.push("custom command".to_string());
+                    if agents
+                        .iter()
+                        .find(|a| &a.name == name)
+                        .is_some_and(|a| a.path.is_none())
+                    {
+                        command_not_found = cmd.first().cloned();
+                    }
+                }
             }
             if let Some(sessions) = &over.sessions
                 && !sessions.is_empty()
@@ -485,12 +542,16 @@ fn format_show_with(
                 notes.push(format!("sessions: {}", sessions.join(", ")));
             }
             let mut invalid_patterns = Vec::new();
+            let mut empty_pattern = false;
             if let Some(patterns) = &over.limit_patterns
                 && !patterns.is_empty()
             {
                 notes.push(format!("{} limit pattern(s)", patterns.len()));
                 for pat in patterns {
-                    if regex::Regex::new(pat).is_err() {
+                    // `agents::apply` leaves these out: they would match every reply.
+                    if pat.trim().is_empty() {
+                        empty_pattern = true;
+                    } else if regex::Regex::new(pat).is_err() {
                         invalid_patterns.push(pat.as_str());
                     }
                 }
@@ -499,12 +560,33 @@ fn format_show_with(
             // say so instead of showing it as applied (#134).
             let ignored =
                 !agents::is_builtin(name) && over.command.as_ref().is_none_or(|cmd| cmd.is_empty());
+            // A reserve needs a percent left, which only Codex, `agy` and Gemini with
+            // `daily_requests` report (#317): say so instead of showing it as set. A disabled
+            // or unknown agent already says why it does nothing, so it gets no second note.
+            let reserve_unused = over.reserve_percent.is_some_and(|r| r > 0.0)
+                && !ignored
+                && over.enabled != Some(false)
+                && !agents.iter().find(|a| &a.name == name).is_some_and(|a| {
+                    matches!(a.usage, UsageKind::Codex | UsageKind::Agy)
+                        || (a.usage == UsageKind::Gemini && a.daily_requests.is_some())
+                });
             let mut shown = Vec::new();
             if !notes.is_empty() {
                 shown.push(ui::dim(&notes.join(" · ")));
             }
+            if reserve_unused {
+                shown.push(ui::amber(&format!(
+                    "(not used: {name} reports no percent left)"
+                )));
+            }
+            if let Some(bin) = command_not_found {
+                shown.push(ui::amber(&format!("({bin} not found)")));
+            }
             for pat in invalid_patterns {
                 shown.push(ui::amber(&format!("(not a valid regex: {pat})")));
+            }
+            if empty_pattern {
+                shown.push(ui::amber("(empty pattern, ignored)"));
             }
             if ignored {
                 shown.push(ui::amber("(unknown agent, no command)"));
@@ -664,6 +746,62 @@ daily_requests = 0
     }
 
     #[test]
+    fn format_show_flags_daily_requests_only_gemini_reads() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.codex]
+daily_requests = 500
+[agents.claude]
+daily_requests = 500
+[agents.gemini]
+daily_requests = 500
+[agents.mine]
+command = ["mine", "{prompt}"]
+daily_requests = 500
+"#,
+        )
+        .unwrap();
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        for name in ["codex", "claude", "mine"] {
+            assert!(
+                line(name).contains("500 requests/day (not used: only gemini reads it)"),
+                "{out}"
+            );
+        }
+        assert!(line("gemini").ends_with("500 requests/day"), "{out}");
+        assert!(!line("gemini").contains("not used"), "{out}");
+
+        // A disabled gemini still reads it when re-enabled, so it is not flagged:
+        // `agents::all` drops disabled agents and must not decide this.
+        let cfg: Config = toml::from_str(
+            "[agents.gemini]\nenabled = false\ndaily_requests = 500\n[agents.codex]\nenabled = false\ndaily_requests = 500\n",
+        )
+        .unwrap();
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("gemini").contains("disabled · 500 requests/day"),
+            "{out}"
+        );
+        assert!(!line("gemini").contains("not used"), "{out}");
+        assert!(
+            line("codex").contains("500 requests/day (not used: only gemini reads it)"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn format_show_flags_an_empty_only_list() {
         let cfg: Config = toml::from_str("[sources]\nonly = []\n").unwrap();
         let out = ui::shown(&show(&cfg, None).unwrap());
@@ -697,10 +835,30 @@ daily_requests = 0
                 .to_string()
         };
         assert!(line("picker = \"codx\"\n").ends_with("picker codx (unknown agent, not used)"));
-        assert!(line("picker = \"codex\"\n").ends_with("picker codex"));
-        // A custom agent with a command is an agent too.
-        let custom = "picker = \"mine\"\n[agents.mine]\ncommand = [\"mine\", \"{prompt}\"]\n";
-        assert!(line(custom).ends_with("picker mine"), "{}", line(custom));
+        // A picker turned off in the config is disabled, not unknown (#315).
+        let disabled = "picker = \"codex\"\n[agents.codex]\nenabled = false\n";
+        assert!(
+            line(disabled).ends_with("picker codex (disabled, not used)"),
+            "{}",
+            line(disabled)
+        );
+        // A custom agent whose command does not exist is not installed (#315).
+        let missing = "picker = \"mine\"\n[agents.mine]\ncommand = [\"sleepytoken-no-such-command\", \"{prompt}\"]\n";
+        assert!(
+            line(missing).ends_with("picker mine (not installed, not used)"),
+            "{}",
+            line(missing)
+        );
+        // An installed picker gets no note. Point a custom agent at this test binary,
+        // so the check does not depend on which agents the machine has installed.
+        let exe = std::env::current_exe().unwrap();
+        let exe = exe
+            .to_string_lossy()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"");
+        let custom =
+            format!("picker = \"mine\"\n[agents.mine]\ncommand = [\"{exe}\", \"{{prompt}}\"]\n");
+        assert!(line(&custom).ends_with("picker mine"), "{}", line(&custom));
     }
 
     #[test]
@@ -709,15 +867,27 @@ daily_requests = 0
             r#"
 [agents.my-agent]
 command = ["my-agent", "--prompt", "{prompt}"]
+[agents.codex]
+enabled = false
+[agents.claude]
+enabled = false
 [sources]
-only = ["markdwon"]
+only = ["markdwon", "codex", "markdown", "my-agent"]
 skip = ["markdown", "my-agent", "claude"]
 "#,
         )
         .unwrap();
         let out = ui::shown(&show(&cfg, None).unwrap());
-        assert!(out.contains("only: markdwon (unknown source)"), "{out}");
-        assert!(out.contains("skip: markdown, my-agent, claude\n"), "{out}");
+        assert!(
+            out.contains(
+                "only: markdwon (unknown source), codex (agent disabled), markdown, my-agent"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("skip: markdown, my-agent, claude (agent disabled)\n"),
+            "{out}"
+        );
     }
 
     #[test]
@@ -831,8 +1001,82 @@ command = ["my-agent", "--prompt", "{prompt}"]
             line("codex").ends_with("empty command, the default is used"),
             "{out}"
         );
-        assert!(line("gemini").ends_with("reserve 10%"), "{out}");
-        assert!(line("my-agent").ends_with("custom command"), "{out}");
+        // Gemini without `daily_requests` reports no percent left, so its reserve is unused.
+        assert!(
+            line("gemini").ends_with("reserve 10% (not used: gemini reports no percent left)"),
+            "{out}"
+        );
+        // Whether `my-agent` is on this machine's PATH decides the not-found note (#321),
+        // which the next test checks with paths it controls.
+        assert!(line("my-agent").contains("custom command"), "{out}");
+        assert!(!line("my-agent").contains("unknown agent"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_a_custom_command_that_is_not_found() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("my-agent");
+        std::fs::write(&exe, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = tmp.path().join("my-agnet");
+        let mut cfg = Config::default();
+        for (name, bin) in [("mine", &missing), ("found", &exe)] {
+            cfg.agents.insert(
+                name.to_string(),
+                crate::config::AgentOverride {
+                    command: Some(vec![bin.display().to_string(), "{prompt}".to_string()]),
+                    ..Default::default()
+                },
+            );
+        }
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("mine").ends_with(&format!("custom command ({} not found)", missing.display())),
+            "{out}"
+        );
+        assert!(line("found").ends_with("custom command"), "{out}");
+    }
+
+    #[test]
+    fn format_show_marks_a_reserve_on_an_agent_with_no_percent_left() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.claude]
+reserve_percent = 20
+[agents.codex]
+reserve_percent = 20
+[agents.agy]
+reserve_percent = 20
+[agents.gemini]
+reserve_percent = 20
+daily_requests = 1000
+"#,
+        )
+        .unwrap();
+        let out = ui::shown(&show(&cfg, None).unwrap());
+        let line = |name: &str| {
+            out.lines()
+                .find(|l| l.trim_start().starts_with(&format!("{name} ")))
+                .unwrap_or_else(|| panic!("no {name} line in {out}"))
+                .to_string()
+        };
+        assert!(
+            line("claude").ends_with("reserve 20% (not used: claude reports no percent left)"),
+            "{out}"
+        );
+        assert!(line("codex").ends_with("reserve 20%"), "{out}");
+        assert!(line("agy").ends_with("reserve 20%"), "{out}");
+        assert!(line("gemini").ends_with("reserve 20%"), "{out}");
     }
 
     #[test]
@@ -859,6 +1103,25 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
             !fake_line.contains("(not a valid regex: out of tokens)"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn format_show_marks_empty_limit_patterns_as_ignored() {
+        let cfg: Config = toml::from_str(
+            r#"
+[agents.fake]
+command = ["sh", "-c", "echo hi", "{prompt}"]
+limit_patterns = ["", "out of tokens"]
+"#,
+        )
+        .unwrap();
+        let out = show(&cfg, None).unwrap();
+        let fake_line = out
+            .lines()
+            .find(|l| l.trim_start().starts_with("fake"))
+            .expect("fake line");
+        assert!(fake_line.contains("(empty pattern, ignored)"), "{out}");
+        assert!(!fake_line.contains("(not a valid regex"), "{out}");
     }
 
     #[test]
@@ -909,6 +1172,35 @@ limit_patterns = ["out of tokens", "no juice left (plan: free"]
 
         assert!(run_init(&path, true, false).is_err());
         run_init(&path, true, true).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_init_names_the_path_it_cannot_write() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
+
+        let path = locked.join("config.toml");
+        let err = run_init(&path, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("writing {}", path.display())),
+            "{shown}"
+        );
+
+        let nested = locked.join("sub").join("config.toml");
+        let err = run_init(&nested, true, false).unwrap_err();
+        let shown = format!("{err:#}");
+        assert!(
+            shown.contains(&format!("creating {}", locked.join("sub").display())),
+            "{shown}"
+        );
+
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
