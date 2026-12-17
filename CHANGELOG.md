@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Markdown notes: a bare `Next steps:` or `**TODO:**` line is not an idea, an idea written as a heading, like `## Idea: ...` or `### TODO: ...`, is read as one, a list under a subheading of an ideas heading, like `### Kite` under `## Ideas`, is read until a heading at the same level as `## Ideas`, `%%` in a Bear note is text, and an Obsidian Reminder date, like `(@2026-12-18 10:00)`, is dropped from the idea text. Before, the bare labels were ideas and the Reminder date stayed in the text, while the heading ideas, those lists and a Bear note after its `%%` were never read (#493, #494, #497, #498, #500, #567 by @qinghuanandejiangshi).
 - A wait of 24 hours or more, like a limit that lifts in three days, shows a day part: `(in 3d 0h 9m)`. Shorter spans read as before, like `7h 49m`. Before, it read `(in 72h 9m)` (#512, #547 by @tannn86).
 - `run --until` started after the half minute shows a span that matches the two times it prints, like `17:41 → 19:41 (2h 0m)`, and `--for 6h` still reads `6h 0m`. Before, it read `(1h 59m)`, as the seconds of the start were counted (#517, #546 by @streamlocal).
 - `report` and `replay` take the bare name of a night, like `report 2026-12-16`, from any folder, and look for it in the out folder. Before, the name was read as a path from the current folder, so it said `no night folder at 2026-12-16` unless you were inside the out folder (#523, #545 by @streamlocal).
