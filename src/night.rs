@@ -416,11 +416,20 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     // matches the prompt, so a stop before any work starts can put it back.
     let (queued, wait) =
         take_queue(|pins| runs_first(opts.prompt.as_deref(), pins, opts.max_tasks).1);
-    let pins: Vec<String> = queued
-        .iter()
-        .filter(|p| !wait.contains(p))
-        .cloned()
-        .collect();
+    // The waiting pins are the last non-prompt ones (runs_first fills the
+    // slots in order), so drop them by position: a pin queued twice keeps
+    // the copy that fits.
+    let prompt = opts.prompt.as_deref().map(str::trim);
+    let mut to_drop = wait.len();
+    let mut pins: Vec<String> = Vec::new();
+    for pin in queued.iter().rev() {
+        if to_drop > 0 && Some(pin.as_str()) != prompt {
+            to_drop -= 1;
+        } else {
+            pins.push(pin.clone());
+        }
+    }
+    pins.reverse();
     for pin in &pins {
         if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
             continue;
