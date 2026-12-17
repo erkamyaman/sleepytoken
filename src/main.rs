@@ -298,7 +298,9 @@ fn real_main(cli: Cli) -> Result<()> {
             dry_run,
             out,
         } => {
-            ui::keep_going_when_stdout_closes();
+            if !dry_run {
+                ui::keep_going_when_stdout_closes();
+            }
             if let Some(r) = reserve
                 && !(0.0..=100.0).contains(&r)
             {
