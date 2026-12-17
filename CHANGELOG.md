@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `run` keeps going when its output is closed, like `sleepytoken run | head -1` or quitting `less` in `run | less`: only the printing stops, and the night still picks and builds its tasks and writes `events.jsonl` and REPORT.md. `report`, `ideas`, `status` and `replay` still exit quietly on a closed output. Before, the night ended at the first line with no REPORT.md and exit code 0 (#528 by @openagents-bot).
+- `run` keeps going when its output is closed, like `sleepytoken run | head -1` or quitting `less` in `run | less`: only the printing stops, and the night still picks and builds its tasks and writes `events.jsonl` and REPORT.md. `report`, `ideas`, `status` and `replay` still exit quietly on a closed output. Before, the night ended at the first line with no REPORT.md and exit code 0 (#528, #553 by @openagents-bot).
 - A wait of 24 hours or more, like a limit that lifts in three days, shows a day part: `(in 3d 0h 9m)`. Shorter spans read as before, like `7h 49m`. Before, it read `(in 72h 9m)` (#512, #547 by @tannn86).
 - `run --until` started after the half minute shows a span that matches the two times it prints, like `17:41 → 19:41 (2h 0m)`, and `--for 6h` still reads `6h 0m`. Before, it read `(1h 59m)`, as the seconds of the start were counted (#517, #546 by @streamlocal).
 - `report` and `replay` take the bare name of a night, like `report 2026-12-16`, from any folder, and look for it in the out folder. Before, the name was read as a path from the current folder, so it said `no night folder at 2026-12-16` unless you were inside the out folder (#523, #545 by @streamlocal).
