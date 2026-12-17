@@ -455,11 +455,14 @@ pub fn checkpoint(dir: &Path, message: &str) -> Checkpoint {
 
 pub fn note_stop(dir: &Path, agent: &str, why: &str, last_words: &str) {
     let mut text = std::fs::read_to_string(dir.join("NOTES.md")).unwrap_or_default();
-    if !text.is_empty() && !text.ends_with('\n') {
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
         text.push('\n');
     }
     text.push_str(&format!(
-        "\n## Saved by sleepytoken at {}\n\n{agent} stopped: {why}. Everything it wrote so far is saved in this folder{}. The next agent continues from here: check what exists, then carry on with SPEC.md.\n",
+        "## Saved by sleepytoken at {}\n\n{agent} stopped: {why}. Everything it wrote so far is saved in this folder{}. The next agent continues from here: check what exists, then carry on with SPEC.md.\n",
         chrono::Local::now().format("%H:%M"),
         if dir.join(".git").exists() { " and committed" } else { "" },
     ));
@@ -701,6 +704,7 @@ mod tests {
             "writing tests",
         );
         let notes = std::fs::read_to_string(task.dir.join("NOTES.md")).unwrap();
+        assert!(notes.starts_with("## Saved by sleepytoken"), "{notes}");
         assert!(notes.contains("claude stopped: it hit its usage limit"));
         assert!(notes.contains("committed"));
     }
