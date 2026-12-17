@@ -80,6 +80,11 @@ fn dry_run_exits_quietly_when_stdout_closes_early() {
     )
     .unwrap();
 
+    // The read end is closed before the child starts, so its first write fails
+    // with a broken pipe on every run, with no timing involved.
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+
     let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
         .env("SLEEPYTOKEN_HOME", &home)
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")
@@ -88,15 +93,10 @@ fn dry_run_exits_quietly_when_stdout_closes_early() {
         .arg(&config)
         .args(["run", "--agents", "fake", "--for", "3m", "--dry-run"])
         .arg("Add a dark mode toggle")
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(writer))
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-
-    let mut stdout = BufReader::new(child.stdout.take().unwrap());
-    let mut first = String::new();
-    stdout.read_line(&mut first).unwrap();
-    drop(stdout);
 
     let mut stderr = String::new();
     child
