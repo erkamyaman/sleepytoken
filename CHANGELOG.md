@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A successful reply that only mentions a limit no longer stops an agent for the night: `Limit reached` needs a usage word before it, like `usage limit reached`, `rate-limited` counts only as a state, `quota exceeded` only at the start of a line or after `Error:`, `RESOURCE_EXHAUSTED` only as `"RESOURCE_EXHAUSTED"` or `RESOURCE_EXHAUSTED:`, and `too many requests` and a `429` only when the run failed. Before, replies like `Rate-limited the login endpoint to 5 tries a minute. Tests pass.` put the task back in the queue (#508, #509, #519, #520, #521, #563 by @qinghuanandejiangshi).
 - A wait of 24 hours or more, like a limit that lifts in three days, shows a day part: `(in 3d 0h 9m)`. Shorter spans read as before, like `7h 49m`. Before, it read `(in 72h 9m)` (#512, #547 by @tannn86).
 - `run --until` started after the half minute shows a span that matches the two times it prints, like `17:41 → 19:41 (2h 0m)`, and `--for 6h` still reads `6h 0m`. Before, it read `(1h 59m)`, as the seconds of the start were counted (#517, #546 by @streamlocal).
 - `report` and `replay` take the bare name of a night, like `report 2026-12-16`, from any folder, and look for it in the out folder. Before, the name was read as a path from the current folder, so it said `no night folder at 2026-12-16` unless you were inside the out folder (#523, #545 by @streamlocal).
