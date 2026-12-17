@@ -49,14 +49,23 @@ fn medium() -> Option<&'static Regex> {
 
 pub fn starts_like_idea(line: &str) -> bool {
     static R: OnceLock<Option<Regex>> = OnceLock::new();
-    R.get_or_init(|| {
-        Regex::new(
-            r"(?i)^(?:[-*+]\s+|\d+[.)]\s+)?(?:\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–]"
-        )
-        .ok()
-    })
-    .as_ref()
-    .is_some_and(|re| re.is_match(line))
+    let Some(caps) = R
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)^(?:[-*+]\s+|\d+[.)]\s+)?(\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–](.*)$",
+            )
+            .ok()
+        })
+        .as_ref()
+        .and_then(|re| re.captures(line))
+    else {
+        return false;
+    };
+    let mut rest = caps.get(2).map_or("", |m| m.as_str()).trim_start();
+    if let Some(open) = caps.get(1).map(|m| m.as_str()) {
+        rest = rest.strip_prefix(open).unwrap_or(rest);
+    }
+    !rest.trim().is_empty()
 }
 
 pub fn idea_heading(heading: &str) -> bool {
@@ -350,6 +359,8 @@ mod tests {
         assert!(starts_like_idea("1. Idea: a menu bar app"));
         assert!(starts_like_idea("2) Idea: a menu bar app"));
         assert!(starts_like_idea("Next steps - ship it"));
+        assert!(!starts_like_idea("Next steps:"));
+        assert!(!starts_like_idea("**TODO:**"));
         assert!(!starts_like_idea("Traces are examined later with the CLI:"));
         assert!(idea_heading("Next steps"));
         assert!(!idea_heading("Breaking Changes"));
