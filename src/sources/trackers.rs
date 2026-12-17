@@ -370,10 +370,6 @@ pub fn jira() -> Option<Vec<Item>> {
     )
 }
 
-/// An issue's title and body as one line: `Add dark mode. The toggle goes in settings`. A title
-/// that already ends a sentence (`Why does login hang?`) gets no second mark, and an issue with no
-/// body is its title alone. HTML comments in the body, like an issue template's hints, are not
-/// part of the idea.
 fn without_images(text: &str) -> String {
     static IMG_TAG: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
     static MD_IMG: std::sync::OnceLock<Option<regex::Regex>> = std::sync::OnceLock::new();
@@ -394,6 +390,10 @@ fn without_images(text: &str) -> String {
     no_md.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// An issue's title and body as one line: `Add dark mode. The toggle goes in settings`. A title
+/// that already ends a sentence (`Why does login hang?`) gets no second mark, and an issue with no
+/// body is its title alone. HTML comments in the body, like an issue template's hints, are not
+/// part of the idea.
 fn title_and_body(title: &str, body: &str) -> String {
     let title = title.trim();
     let body = without_images(&without_html_comments(body));
