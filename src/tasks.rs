@@ -455,11 +455,19 @@ pub fn checkpoint(dir: &Path, message: &str) -> Checkpoint {
 
 pub fn note_stop(dir: &Path, agent: &str, why: &str, last_words: &str) {
     let mut text = std::fs::read_to_string(dir.join("NOTES.md")).unwrap_or_default();
-    if !text.is_empty() && !text.ends_with('\n') {
+    if !text.is_empty() {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
         text.push('\n');
     }
+    let carry_on = if dir.join("SPEC.md").exists() {
+        "SPEC.md"
+    } else {
+        "the grilling (TASK.md and GRILL.md)"
+    };
     text.push_str(&format!(
-        "\n## Saved by sleepytoken at {}\n\n{agent} stopped: {why}. Everything it wrote so far is saved in this folder{}. The next agent continues from here: check what exists, then carry on with SPEC.md.\n",
+        "## Saved by sleepytoken at {}\n\n{agent} stopped: {why}. Everything it wrote so far is saved in this folder{}. The next agent continues from here: check what exists, then carry on with {carry_on}.\n",
         chrono::Local::now().format("%H:%M"),
         if dir.join(".git").exists() { " and committed" } else { "" },
     ));
@@ -571,16 +579,21 @@ pub fn queue_items(text: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn take_queue() -> Vec<String> {
+/// Takes the pinned tasks off the queue, all but the ones `keep` picks from
+/// them, which stay queued in their order. Returns every pin read and the
+/// ones kept. The queue is written once, so a failed write leaves it whole.
+pub fn take_queue(keep: impl FnOnce(&[String]) -> Vec<String>) -> (Vec<String>, Vec<String>) {
     let path = queue_path();
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let items = queue_items(&text);
-    if !items.is_empty()
-        && let Err(err) = std::fs::write(&path, "")
-    {
-        crate::ui::fail(&format!("failed to clear {}: {err}", path.display()));
+    let kept = keep(&items);
+    if !items.is_empty() {
+        let rest: String = kept.iter().map(|i| format!("- {i}\n")).collect();
+        if let Err(err) = std::fs::write(&path, rest) {
+            crate::ui::fail(&format!("failed to clear {}: {err}", path.display()));
+        }
     }
-    items
+    (items, kept)
 }
 
 /// Puts `items` back at the top of the queue, ahead of anything pinned since
@@ -701,8 +714,15 @@ mod tests {
             "writing tests",
         );
         let notes = std::fs::read_to_string(task.dir.join("NOTES.md")).unwrap();
+        assert!(notes.starts_with("## Saved by sleepytoken"), "{notes}");
         assert!(notes.contains("claude stopped: it hit its usage limit"));
         assert!(notes.contains("committed"));
+        assert!(notes.contains("carry on with the grilling (TASK.md and GRILL.md)"));
+
+        std::fs::write(task.dir.join("SPEC.md"), "# Spec\n").unwrap();
+        note_stop(&task.dir, "codex", "it exited with an error", "");
+        let notes = std::fs::read_to_string(task.dir.join("NOTES.md")).unwrap();
+        assert!(notes.contains("carry on with SPEC.md"));
     }
 
     #[test]

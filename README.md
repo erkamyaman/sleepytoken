@@ -141,7 +141,7 @@ its notes, and the agent comes back when its window resets, if that is before yo
 
 | Source | What it reads |
 | --- | --- |
-| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen and Goose in the last 21 days, and how each session ended |
+| Agent sessions | what you asked Claude Code, Codex, Gemini CLI, Antigravity CLI, Copilot, Cursor, OpenCode, Qwen, Goose, Grok and Droid in the last 21 days, and how each session ended |
 | Markdown notes | unchecked `- [ ]` boxes, `Idea:` / `TODO:` / `Next:` lines and lists under headings like *Ideas* or *Next steps* (or in an Obsidian `[!todo]` callout), in Obsidian, Logseq, `~/notes`, Claude's memory files, and `TODO.md` / `IDEAS.md` / `ROADMAP.md` / `BACKLOG.md` / `NOTES.md` / `PLAN.md` in your repositories. Skipped: `archive/` and `archives/` folders below a notes folder (a folder you list in `sources.markdown` is read even when it is named `Archive`) |
 | Org notes | every `.org` file in your org folders (up to 8 levels deep, files up to 4 MiB): open entries using each file's own `#+TODO:` keywords (so custom states like NEXT, WAIT or SOMEDAY work as is), open checkboxes and `Idea:` lines, and plain headings edited recently, as note snippets. REF, REFERENCE, NOTE and NOTES entries count as notes, not tasks. Skipped: done entries and their children, `COMMENT` and `:ARCHIVE:` subtrees, files tagged `#+FILETAGS: :ARCHIVE:`, `archive.org` and `*_archive.org` files and `archive/` folders found in org folders (a file you list by name in `sources.org` is always read) |
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
@@ -281,7 +281,8 @@ Set `SLEEPYTOKEN_HOME=/some/folder` to move that whole folder instead, for examp
   Gemini CLI or Qwen Code is still there when it picks.
 - **Nothing is lost when the budget runs out.** Every task folder is a git repository (or a worktree
   branch of yours), and sleepytoken commits a checkpoint after every agent run, every 15 minutes
-  during a long one, and as soon as Codex or Antigravity CLI reports 1% left. When an agent stops (its limit, an error,
+  during a long one, and as soon as Codex, Antigravity CLI or Gemini CLI (with `daily_requests`
+  set) reports `save_at_percent` left (1% by default). When an agent stops (its limit, an error,
   your wake time), sleepytoken also writes where it stopped into `NOTES.md`, so the next agent, or
   you, picks up from there. The morning report is rewritten after every save, so it is ready even if
   the night ends early.
