@@ -388,11 +388,17 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
         );
         task_list.push(t);
     }
+    // Pins past max_tasks go back to the queue for the next night.
+    let mut left: Vec<String> = Vec::new();
     for pin in take_queue() {
-        // Remember every pin taken off the queue, including one that matches
-        // the prompt, so a stop before any work starts can put it back.
-        pins.push(pin.clone());
         if opts.prompt.as_deref().map(str::trim) == Some(pin.as_str()) {
+            // Remember a pin that matches the prompt too, so a stop before
+            // any work starts can put it back.
+            pins.push(pin);
+            continue;
+        }
+        if task_list.len() >= opts.max_tasks {
+            left.push(pin);
             continue;
         }
         let t = tasks::pinned(
@@ -402,6 +408,25 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             &task_list,
         );
         task_list.push(t);
+        // Remember every pin that became a task, so a stop before any work
+        // starts can put it back.
+        pins.push(pin);
+    }
+    if !left.is_empty() {
+        let message = match tasks::restore_queue(&left) {
+            Ok(()) => format!(
+                "{} for the next night (max {})",
+                report::count(left.len(), "pinned task waits", "pinned tasks wait"),
+                report::count(opts.max_tasks, "task", "tasks")
+            ),
+            Err(err) => format!(
+                "could not put the pinned tasks past max {} back in {}: {err}; pin them again: {}",
+                report::count(opts.max_tasks, "task", "tasks"),
+                queue_path().display(),
+                left.join(" | ")
+            ),
+        };
+        log.emit("note", "", "", &message);
     }
 
     let want = opts
