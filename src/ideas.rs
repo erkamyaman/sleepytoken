@@ -60,7 +60,7 @@ fn marker_label(line: &str) -> Option<bool> {
     let caps = R
         .get_or_init(|| {
             Regex::new(
-                r"(?i)^(?:[-*+]\s+|\d+[.)]\s+)?(\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*[:\-–](.*)$",
+                r"(?i)^(?:[-*+]\s+|\d+[.)]\s+)?(\*\*|__)?(?:todo|idea|ideas|next|next steps?|later|someday|follow[- ]?ups?|backlog|not done|wishlist|open questions?|fikir)\b\s*(?:\*\*|__)?\s*(?::|[\-–](?:\s+|$))(.*)$",
             )
             .ok()
         })
@@ -106,11 +106,6 @@ pub fn redact(text: &str) -> String {
             r"hf_[A-Za-z0-9]{30,}",
             r"AIza[0-9A-Za-z_\-]{30,}",
             r"(?i)bearer\s+[A-Za-z0-9._\-]{16,}",
-            // A secret after its key name: `password: ...`, `SECRET_KEY=...`, and in JSON or
-            // a dict, `"password": "..."`. A quoted value is hidden up to its closing quote,
-            // spaces and escaped quotes like `\"` included. `primary_key` and `foreign_key` are not secrets, so the names
-            // ending in `key` are listed one by one.
-            r#"(?i)["']?(?:password|passwd|passphrase|secret[_-]?key|private[_-]?key|secret|token|api[_-]?key)["']?\s*[:=]\s*(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)"#,
             // `pwd` and `pass` are short, so they count only as a whole name or after `_` or `-`
             // (`MYSQL_PWD`, `DB_PASS`), not inside `bypass` or `compass`. The whole name goes
             // with the value, prefix included (`MYSQL_`). Only the character before it and the
@@ -120,6 +115,19 @@ pub fn redact(text: &str) -> String {
         .iter()
         .filter_map(|p| Regex::new(p).ok())
         .collect()
+    });
+    // A secret after its key name: `password: ...`, `SECRET_KEY=...`, and in JSON or
+    // a dict, `"password": "..."`. A quoted value is hidden up to its closing quote,
+    // spaces and escaped quotes like `\"` included. `primary_key` and `foreign_key` are not secrets,
+    // so the names ending in `key` are listed one by one. After `password: ` or `token: ` with a
+    // space, a single plain word followed by more words (e.g. `Forgot password: add a reset link`)
+    // is prose, not a secret (#475).
+    static KEY_SECRET: OnceLock<Option<Regex>> = OnceLock::new();
+    let key_secret = KEY_SECRET.get_or_init(|| {
+        Regex::new(
+            r#"(?i)["']?(?:password|passwd|passphrase|secret[_-]?key|private[_-]?key|secret|token|api[_-]?key)["']?(\s*[:=]\s*)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\S+)"#,
+        )
+        .ok()
     });
     // A long run of key-like characters is a token only with a digit in it:
     // `src/components/dashboard/RevenueChartWidget.tsx` and long kebab-case
@@ -136,6 +144,14 @@ pub fn redact(text: &str) -> String {
         Some(re) => re.replace_all(text, "${1}[redacted]@").into_owned(),
         None => text.to_string(),
     };
+    // Basic auth credentials passed to curl (`-u user:pass` / `--user user:pass` / `--user=user:pass`).
+    static CURL_USER: OnceLock<Option<Regex>> = OnceLock::new();
+    let curl_user = CURL_USER.get_or_init(|| {
+        Regex::new(r#"(?i)((?:^|\s)(?:-u|--user)(?:\s+|=)["']?[^\s:'"]+:)(?:[^\s'"]+)"#).ok()
+    });
+    if let Some(re) = curl_user {
+        out = re.replace_all(&out, "${1}[redacted]").into_owned();
+    }
     // The value of `Authorization: Basic ...` is base64 of `user:password`. It is short, so no
     // pattern above catches it. Only the header form is matched, so `Basic authentication` stays.
     static BASIC_AUTH: OnceLock<Option<Regex>> = OnceLock::new();
@@ -143,6 +159,29 @@ pub fn redact(text: &str) -> String {
         .get_or_init(|| Regex::new(r"(?i)(authorization:\s*basic\s+)[A-Za-z0-9+/=._\-]+").ok());
     if let Some(re) = basic_auth {
         out = re.replace_all(&out, "${1}[redacted]").into_owned();
+    }
+    if let Some(re) = key_secret {
+        let before = out.clone();
+        out = re
+            .replace_all(&before, |c: &regex::Captures| {
+                let sep = &c[1];
+                let val = &c[2];
+                let end = c.get(0).map_or(before.len(), |m| m.end());
+                let after_on_line = before[end..].split('\n').next().unwrap_or("");
+                let has_more_words = after_on_line
+                    .trim_start_matches([' ', '\t'])
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_alphanumeric());
+                let is_colon_space = sep.contains(':') && sep.ends_with([' ', '\t']);
+                let is_plain_word = val.chars().all(|ch| ch.is_ascii_alphabetic());
+                if is_colon_space && is_plain_word && has_more_words {
+                    c[0].to_string()
+                } else {
+                    "[redacted]".to_string()
+                }
+            })
+            .into_owned();
     }
     for re in patterns {
         // Only the `sk-` and `pwd`/`pass` patterns have a group; for the others `${1}` is empty.
@@ -177,7 +216,14 @@ pub fn redact(text: &str) -> String {
                 let mut prev = before[..start].chars().rev();
                 let extends_local_part =
                     prev.next().is_some_and(local) && prev.next().is_some_and(local);
+                let is_systemd = [".service", ".socket", ".timer", ".mount", ".path"]
+                    .iter()
+                    .any(|ext| {
+                        c[0].len() > ext.len()
+                            && c[0][c[0].len() - ext.len()..].eq_ignore_ascii_case(ext)
+                    });
                 if scale.as_ref().is_some_and(|re| re.is_match(&c[0]))
+                    || is_systemd
                     || before[..start].ends_with("://")
                     || (c[0].starts_with("git@") && !extends_local_part)
                 {
@@ -191,10 +237,21 @@ pub fn redact(text: &str) -> String {
     if let Some(long) = long {
         out = long
             .replace_all(&out, |c: &regex::Captures| {
-                if c[0].bytes().any(|b| b.is_ascii_digit()) {
+                let s = &c[0];
+                let is_path_or_slug = !s.contains(['+', '=']) && {
+                    let mut pieces = s.split(['/', '-', '_']).filter(|p| !p.is_empty());
+                    let mut count = 0usize;
+                    let all_word_or_num = pieces.all(|p| {
+                        count += 1;
+                        p.bytes().all(|b| b.is_ascii_alphabetic())
+                            || p.bytes().all(|b| b.is_ascii_digit())
+                    });
+                    count >= 2 && all_word_or_num
+                };
+                if s.bytes().any(|b| b.is_ascii_digit()) && !is_path_or_slug {
                     "[redacted]".to_string()
                 } else {
-                    c[0].to_string()
+                    s.to_string()
                 }
             })
             .into_owned();
@@ -213,13 +270,27 @@ fn has_digit(word: &str) -> bool {
     word.chars().any(|c| c.is_ascii_digit())
 }
 
-/// `text` without the `(under "Heading") ` that the notes sources put before a task. Every
-/// task under one heading carries the same words there, so leaving them in would make two
-/// different tasks under `# Ideas` look alike.
+/// `text` without the `(under "Heading") ` that the notes sources put before a task, and without
+/// a leading `TODO:` / `FIXME:` / `Idea:` (or custom Org keyword) label.
 fn without_context(text: &str) -> &str {
-    text.strip_prefix("(under \"")
+    let rest = text
+        .strip_prefix("(under \"")
         .and_then(|rest| rest.find("\") ").map(|end| &rest[end + 3..]))
-        .unwrap_or(text)
+        .unwrap_or(text);
+    if let Some((label, after)) = rest.split_once(':')
+        && !label.is_empty()
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        && label
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic())
+        && after.starts_with([' ', '\t'])
+    {
+        return after.trim_start();
+    }
+    rest
 }
 
 /// The words of `text` that tell one idea from another, lowercased. A short word is kept
@@ -371,6 +442,8 @@ mod tests {
         assert!(starts_like_idea("Next steps - ship it"));
         assert!(!starts_like_idea("Next steps:"));
         assert!(!starts_like_idea("**TODO:**"));
+        assert!(!starts_like_idea("Next-gen consoles ship in March"));
+        assert!(!starts_like_idea("Todo-list apps all look the same"));
         assert!(!starts_like_idea("Traces are examined later with the CLI:"));
         assert!(idea_heading("Next steps"));
         assert!(!idea_heading("Breaking Changes"));
@@ -388,6 +461,21 @@ mod tests {
         assert!(!t.contains("example.com"));
         assert!(!t.contains("xyz123"));
         assert_eq!(redact("upgrade to react@18.3.1"), "upgrade to react@18.3.1");
+        for prose in [
+            "Forgot password: add a reset link to the login page",
+            "Refresh token: rotate it on every use, like the OAuth spec says",
+        ] {
+            assert_eq!(redact(prose), prose);
+        }
+        for secret in [
+            "password: hunter2",
+            "token: abc123def",
+            "password=hunter2",
+            "password: \"add a reset link\"",
+            "password: secret",
+        ] {
+            assert_eq!(redact(secret), "[redacted]", "{secret}");
+        }
         assert_eq!(
             redact("Move MYSQL_PWD=hunter2 out of the deploy script into the vault"),
             "Move [redacted] out of the deploy script into the vault"
@@ -524,6 +612,30 @@ mod tests {
     }
 
     #[test]
+    fn redacts_curl_user_passwords() {
+        assert_eq!(
+            redact("Add a health check with curl -u admin:hunter2 http://localhost:8080/health"),
+            "Add a health check with curl -u admin:[redacted] http://localhost:8080/health"
+        );
+        assert_eq!(
+            redact(
+                "Check the registry with curl --user ci:s3cretpw https://registry.example.com/v2/"
+            ),
+            "Check the registry with curl --user ci:[redacted] https://registry.example.com/v2/"
+        );
+        assert_eq!(
+            redact("Check with curl --user=ci:s3cretpw https://registry.example.com/v2/"),
+            "Check with curl --user=ci:[redacted] https://registry.example.com/v2/"
+        );
+        for text in [
+            "Run curl -u admin https://example.com",
+            "Deduplicate with sort -u file.txt",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+    }
+
+    #[test]
     fn long_names_without_digits_are_not_secrets() {
         for text in [
             "Refactor src/components/dashboard/RevenueChartWidget.tsx to hooks",
@@ -531,6 +643,8 @@ mod tests {
             "split handle_incoming_webhook_delivery_and_retry_queue into two",
             "Add a risk-assessment-checklist page to the onboarding docs",
             "Book the desk-reservation-system demo with the office team",
+            "Review https://github.com/acme/web-frontend-monorepo/pull/1234/files before Friday",
+            "Publish _posts/2026-12-16-why-i-moved-my-blog-to-zola.md this weekend",
         ] {
             assert_eq!(redact(text), text);
         }
@@ -626,6 +740,20 @@ mod tests {
     }
 
     #[test]
+    fn systemd_units_are_not_emails() {
+        for text in [
+            "Enable wg-quick@wg0.service on the new VPS after the reboot",
+            "Check why syncthing@erkam.service restarts every night",
+        ] {
+            assert_eq!(redact(text), text);
+        }
+        for email in ["me@example.com", "me@example.services"] {
+            let out = redact(&format!("mail {email} later"));
+            assert!(!out.contains(email), "{email} survived: {out}");
+        }
+    }
+
+    #[test]
     fn merges_repeats_and_prefers_recent() {
         let items = vec![
             item(
@@ -696,6 +824,22 @@ mod tests {
         let texts: Vec<&str> = ranked.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts.len(), 2, "expected two ideas, got {texts:?}");
         assert!(ranked.iter().all(|c| c.mentions == 1), "{texts:?}");
+
+        let org_items = vec![
+            item("TODO: Write tests for the scheduler", "org", 3.0, 1),
+            item("TODO: Write docs for the scheduler", "org", 3.0, 1),
+        ];
+        let ranked = rank(org_items, 10, &[]);
+        assert_eq!(ranked.len(), 2);
+        assert!(ranked.iter().all(|c| c.mentions == 1));
+
+        let dup_items = vec![
+            item("TODO: Write tests for the scheduler", "org", 3.0, 1),
+            item("TODO: Write tests for the scheduler", "markdown", 3.0, 2),
+        ];
+        let ranked = rank(dup_items, 10, &[]);
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].mentions, 2);
     }
 
     #[test]
