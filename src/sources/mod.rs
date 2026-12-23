@@ -147,7 +147,7 @@ pub fn git_root(start: &Path) -> Option<PathBuf> {
 }
 
 /// Count nested Markdown blockquotes, with or without spaces between the marks.
-fn blockquote(mut line: &str) -> (usize, &str) {
+pub(crate) fn blockquote(mut line: &str) -> (usize, &str) {
     let mut depth = 0;
     while let Some(rest) = line.strip_prefix('>') {
         depth += 1;
@@ -237,7 +237,7 @@ fn plain_heading(text: &str) -> String {
 
 /// What follows a Markdown list marker (`-`, `*`, `+`, `1.` or `1)`) and its space, or None when
 /// the line is not a list item.
-fn after_list_marker(line: &str) -> Option<&str> {
+pub(crate) fn after_list_marker(line: &str) -> Option<&str> {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     let rest = match digits {
         0 => line.strip_prefix(['-', '*', '+'])?,

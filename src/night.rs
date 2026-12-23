@@ -512,7 +512,6 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let _awake = awake.unwrap_or_else(Awake::new);
 
     let (items, reports) = sources::collect(cfg, &every);
-    let locations: Vec<String> = items.iter().map(|i| i.location.clone()).collect();
     let snippets = items.len();
     let history = tasks::load_history();
     let done_texts: Vec<String> = history
@@ -803,7 +802,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     save(&night, &shared.tasks);
     tasks::remember_tasks(&shared.tasks);
-    crate::writeback::tick(&locations, &shared.tasks);
+    crate::writeback::tick(&shared.tasks);
     let summary = report::write(&night, &shared.tasks, &shared.agents, start, Local::now())?;
     log.emit("end", "", "", &summary);
     report::notify(&summary, cfg.notify_url.as_deref());
