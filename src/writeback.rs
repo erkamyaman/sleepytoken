@@ -130,3 +130,35 @@ mod tests {
         assert_eq!(path_of("Apple Reminders: Einkauf"), None);
     }
 }
+
+#[cfg(test)]
+mod tick_tests {
+    use super::*;
+    use crate::tasks::Task;
+
+    fn done_task(title: &str, brief: &str) -> Task {
+        Task {
+            slug: "t".into(), title: title.into(), kind: "build".into(), why: String::new(),
+            brief: brief.into(), repo: None, from: vec![], dir: PathBuf::new(), branch: None,
+            status: Status::Done, agents: vec![], last_agent: None, runs: 1, failures: 0,
+            note: String::new(), limited_by: vec![],
+        }
+    }
+
+    #[test]
+    fn tick_marks_only_the_matching_box() {
+        let dir = std::env::temp_dir().join(format!("st-wb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("IDEAS.md");
+        std::fs::write(&file,
+            "# Ideen\n\n- [ ] WinRaRust: 7-Zip-Entpacken unterstuetzen (Format-Liste erweitern, Tests dazu)\n- [ ] SmallTV: Energie-Display um Gasverbrauch-Erkennung erweitern\n").unwrap();
+        let t = done_task("WinRaRust 7-Zip extraction",
+            "Rust extraction module that supports 7z archives alongside common formats, format list extended, tests");
+        let n = tick(&[format!("{}:3", file.display())], &[t]);
+        assert_eq!(n, 1);
+        let after = std::fs::read_to_string(&file).unwrap();
+        assert!(after.contains("- [x] WinRaRust"), "{after}");
+        assert!(after.contains("- [ ] SmallTV"), "{after}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
