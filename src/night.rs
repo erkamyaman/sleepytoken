@@ -802,6 +802,7 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
     let shared = shared.into_inner().unwrap_or_else(|e| e.into_inner());
     save(&night, &shared.tasks);
     tasks::remember_tasks(&shared.tasks);
+    crate::writeback::tick(&shared.tasks);
     let summary = report::write(&night, &shared.tasks, &shared.agents, start, Local::now())?;
     log.emit("end", "", "", &summary);
     report::notify(&summary, cfg.notify_url.as_deref());

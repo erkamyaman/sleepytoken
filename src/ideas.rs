@@ -488,7 +488,7 @@ fn without_label(text: &str) -> &str {
 
 /// The words of `text` that tell one idea from another, lowercased. A short word is kept
 /// when it has a digit in it, like `20` or `v2`: `Node 20` and `Node 22` are two tasks.
-fn words(text: &str) -> HashSet<String> {
+pub fn words(text: &str) -> HashSet<String> {
     without_label(without_context(text))
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| w.len() > 2 || has_digit(w))
