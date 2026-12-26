@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A Claude limit no longer counts once Claude has replied in another session more than 10 minutes after it, for example after switching to another account. Before, `status` and the night kept Claude blocked until the old limit's reset, up to days for a weekly one.
 - A `[^...]` inside a code span in a Markdown note stays in the idea, so ``Support negated classes like `[^a-z]` in the glob matcher`` is read as written. Before, it was taken for a footnote reference and removed, which left two empty backticks. A footnote reference outside code is dropped as before.
 - Before, the report said an agent kept its morning reserve when it had no work left or its limit reset at or after wake time. It now says it had budget left or names the limit reset instead.
 - `[sources] exclude` skips named files and folders in Markdown, Org, repository note files, TODO comments and aider history, including through symlinks; `sleepytoken config` marks missing paths. Before, keeping a vault as a source meant its private folders were read too.

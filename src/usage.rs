@@ -163,12 +163,19 @@ fn claude(agent: &Agent) -> Usage {
     claude_files(&newest_files(agent, 6, 7), &matcher, Local::now())
 }
 
+/// How long after a limit a reply in another session can still belong to a request sent before it.
+const CLAUDE_IN_FLIGHT_MINUTES: i64 = 10;
+
 /// The latest limit that has not reset in `files`, with the message it was read from, so
-/// `note` always explains `blocked_until`.
+/// `note` always explains `blocked_until`. A limit is over once Claude replies in any session,
+/// for example after switching to another account.
 fn claude_files(files: &[PathBuf], matcher: &limits::Matcher, now: DateTime<Local>) -> Usage {
+    let last_reply = files.iter().filter_map(|f| claude_last_reply(f)).max();
+    let in_flight = chrono::Duration::minutes(CLAUDE_IN_FLIGHT_MINUTES);
     let mut usage = Usage::default();
     for file in files {
-        if let Some((reset, note)) = claude_file(file, matcher, now)
+        if let Some((hit_at, reset, note)) = claude_file(file, matcher, now)
+            && last_reply.is_none_or(|reply| reply - hit_at <= in_flight)
             && usage.blocked_until.is_none_or(|latest| reset > latest)
         {
             usage.blocked_until = Some(reset);
@@ -178,23 +185,50 @@ fn claude_files(files: &[PathBuf], matcher: &limits::Matcher, now: DateTime<Loca
     usage
 }
 
+/// When Claude last answered in this session. Claude Code also writes `<synthetic>` assistant
+/// rows of its own ("No response requested."), which are not answers.
+fn claude_last_reply(path: &Path) -> Option<DateTime<Local>> {
+    let tail = util::read_tail(path, 256 * 1024);
+    tail.lines().rev().take(400).find_map(|line| {
+        let value = serde_json::from_str::<Value>(line).ok()?;
+        if value.get("type").and_then(Value::as_str) != Some("assistant")
+            || claude_is_error(&value)
+            || value.pointer("/message/model").and_then(Value::as_str) == Some("<synthetic>")
+        {
+            return None;
+        }
+        claude_time(&value)
+    })
+}
+
+fn claude_is_error(value: &Value) -> bool {
+    value
+        .get("isApiErrorMessage")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || value.get("error").is_some_and(|v| !v.is_null())
+}
+
+fn claude_time(value: &Value) -> Option<DateTime<Local>> {
+    let text = value.get("timestamp").and_then(Value::as_str)?;
+    let time = DateTime::parse_from_rfc3339(text).ok()?;
+    Some(time.with_timezone(&Local))
+}
+
+/// The limit this session ended on, if it has not reset: when it was hit, when it resets, and
+/// its message.
 fn claude_file(
     path: &Path,
     matcher: &limits::Matcher,
     now: DateTime<Local>,
-) -> Option<(DateTime<Local>, String)> {
+) -> Option<(DateTime<Local>, DateTime<Local>, String)> {
     let tail = util::read_tail(path, 256 * 1024);
     let fallback_time = util::mtime(path).unwrap_or(now);
     for line in tail.lines().rev().take(400) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             continue;
         };
-        let is_error = value
-            .get("isApiErrorMessage")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || value.get("error").is_some_and(|v| !v.is_null());
-        if !is_error {
+        if !claude_is_error(&value) {
             // A non-error assistant reply after an earlier limit error means the limit cleared.
             if value.get("type").and_then(Value::as_str) == Some("assistant") {
                 break;
@@ -205,16 +239,11 @@ fn claude_file(
         if text.len() > 400 || !matcher.hit(&text, limits::ExitStatus::Failed, text.len() as u64) {
             continue;
         }
-        let event_time = value
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Local))
-            .unwrap_or(fallback_time);
+        let event_time = claude_time(&value).unwrap_or(fallback_time);
         if let Some(reset) = limits::parse_reset(&text, event_time)
             && reset > now
         {
-            return Some((reset, util::cut(&text, 80)));
+            return Some((event_time, reset, util::cut(&text, 80)));
         }
         break;
     }
@@ -958,7 +987,7 @@ mod tests {
         )
         .unwrap();
         let matcher = limits::Matcher::new(&[]);
-        let (reset, _) = claude_file(&file, &matcher, now).unwrap();
+        let (_, reset, _) = claude_file(&file, &matcher, now).unwrap();
         assert_eq!(
             reset,
             Local.with_ymd_and_hms(2026, 12, 9, 17, 0, 0).unwrap()
@@ -1070,6 +1099,42 @@ mod tests {
         .unwrap();
         let matcher = limits::Matcher::new(&[]);
         assert!(claude_file(&file, &matcher, now).is_none());
+    }
+
+    #[test]
+    fn claude_limit_is_over_once_another_session_gets_a_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let now = Local.with_ymd_and_hms(2026, 12, 9, 14, 30, 0).unwrap();
+        let row = |name: &str, at: DateTime<Local>, rest: &str| {
+            let file = dir.path().join(name);
+            let at = at.to_rfc3339();
+            let row = format!("{{\"type\":\"assistant\",\"timestamp\":\"{at}\",{rest}}}\n");
+            std::fs::write(&file, row).unwrap();
+            file
+        };
+        let hit_at = Local.with_ymd_and_hms(2026, 12, 9, 13, 0, 0).unwrap();
+        let limited = row(
+            "limited.jsonl",
+            hit_at,
+            "\"isApiErrorMessage\":true,\"message\":{\"model\":\"<synthetic>\",\"content\":\"You've hit your weekly limit · resets Dec 11 at 4pm\"}",
+        );
+        let matcher = limits::Matcher::new(&[]);
+        let blocked_with = |minutes: i64, model: &str| {
+            let other = row(
+                "other.jsonl",
+                hit_at + chrono::Duration::minutes(minutes),
+                &format!("\"message\":{{\"model\":\"{model}\",\"content\":\"Done.\"}}"),
+            );
+            claude_files(&[other, limited.clone()], &matcher, now).blocked_until
+        };
+        let reset = Some(Local.with_ymd_and_hms(2026, 12, 11, 16, 0, 0).unwrap());
+
+        assert_eq!(blocked_with(60, "claude-sonnet-5-6"), None);
+        // A reply from before the limit, or one that was in flight when it was hit.
+        assert_eq!(blocked_with(-5, "claude-sonnet-5-6"), reset);
+        assert_eq!(blocked_with(1, "claude-sonnet-5-6"), reset);
+        // A row Claude Code wrote itself.
+        assert_eq!(blocked_with(60, "<synthetic>"), reset);
     }
 
     fn gemini_agent(root: &Path, daily: Option<u64>) -> Agent {
