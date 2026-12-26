@@ -506,6 +506,69 @@ fn find_open_tag_end(tail: &str) -> Option<(usize, bool)> {
     None
 }
 
+/// The attributes of a tag, `name="value"` or `name='value'`, each after whitespace. `None` when
+/// the text is anything else, such as prose that happens to follow `</name `.
+fn parse_attributes(mut s: &str) -> Option<Vec<(&str, &str)>> {
+    let mut attrs = Vec::new();
+    loop {
+        let trimmed = s.trim_start_matches([' ', '\n', '\t', '\r']);
+        if trimmed.is_empty() {
+            return Some(attrs);
+        }
+        if trimmed.len() == s.len() {
+            return None;
+        }
+        let name_end = trimmed
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')))
+            .unwrap_or(trimmed.len());
+        let name = &trimmed[..name_end];
+        if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return None;
+        }
+        let rest = trimmed[name_end..].trim_start_matches([' ', '\n', '\t', '\r']);
+        let rest = rest
+            .strip_prefix('=')?
+            .trim_start_matches([' ', '\n', '\t', '\r']);
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let value_end = rest[1..].find(quote)?;
+        attrs.push((name, &rest[1..1 + value_end]));
+        s = &rest[value_end + 2..];
+    }
+}
+
+fn id_of(attrs: &str) -> Option<&str> {
+    parse_attributes(attrs)?
+        .into_iter()
+        .find_map(|(name, value)| (name == "id").then_some(value))
+}
+
+/// The end of the closing tag of `name` in `body`, just past its `>`. Claude Code closes a paste
+/// with its id, `</pasted_content id="f75a">`, so a closing tag may have attributes too, but only
+/// well-formed ones, and when the block was opened with an id, a closing tag with another id
+/// belongs to some other block, such as a paste quoted inside this one.
+fn find_close_tag_end(body: &str, name: &str, id: Option<&str>) -> Option<usize> {
+    let close = format!("</{name}");
+    let mut from = 0;
+    while let Some(i) = body[from..].find(&close) {
+        let at = from + i + close.len();
+        let tail = &body[at..];
+        if tail.starts_with('>') {
+            return Some(at + 1);
+        }
+        if tail.starts_with([' ', '\n', '\t', '\r'])
+            && let Some((end, _)) = find_open_tag_end(tail)
+            && parse_attributes(&tail[..end]).is_some()
+        {
+            let other = id_of(&tail[..end]);
+            if id.is_none() || other.is_none() || other == id {
+                return Some(at + end + 1);
+            }
+        }
+        from = at;
+    }
+    None
+}
+
 pub fn strip_tagged_blocks(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
@@ -537,9 +600,8 @@ pub fn strip_tagged_blocks(text: &str) -> String {
             rest = body;
             continue;
         }
-        let close = format!("</{name}>");
-        match body.find(&close) {
-            Some(end) => rest = &body[end + close.len()..],
+        match find_close_tag_end(body, name, id_of(&tail[..open_end])) {
+            Some(end) => rest = &body[end..],
             None => {
                 out.push('<');
                 rest = after;
@@ -580,6 +642,46 @@ mod tests {
             strip_tagged_blocks("<ide_opened_file path=\"a.rs\">a.rs</ide_opened_file>fix it"),
             "fix it"
         );
+    }
+
+    #[test]
+    fn strips_a_paste_whose_closing_tag_has_its_id() {
+        // Claude Code closes a paste with the id it opened it with.
+        let t = "<pasted_content id=\"f75a\">\nthe error log\n</pasted_content id=\"f75a\"> fix the crash on startup";
+        assert_eq!(strip_tagged_blocks(t), " fix the crash on startup");
+        assert_eq!(
+            strip_tagged_blocks("<pasted_content>the log</pasted_content>fix the crash"),
+            "fix the crash"
+        );
+        // A longer name does not close the tag, so nothing is stripped.
+        let open = "<pasted_content>the log</pasted_contents> fix the crash";
+        assert_eq!(strip_tagged_blocks(open), open);
+        assert_eq!(
+            clean_text(&format!(
+                "{t}\n<pasted_content id=\"9b1c\">x</pasted_content id=\"9b1c\">"
+            )),
+            "fix the crash on startup"
+        );
+        let quoted = r#"<pasted_content id="a>b">log</pasted_content id="a>b">fix the crash"#;
+        assert_eq!(strip_tagged_blocks(quoted), "fix the crash");
+    }
+
+    #[test]
+    fn a_closing_tag_with_another_id_does_not_end_the_paste() {
+        // A paste of an earlier session can hold that session's own paste.
+        let filler = "log line\n".repeat(400);
+        let t = format!(
+            "<pasted_content id=\"aaaa\">{filler}<pasted_content id=\"bbbb\">x</pasted_content id=\"bbbb\">{filler}</pasted_content id=\"aaaa\"> fix the crash on startup"
+        );
+        assert_eq!(clean_text(&t), "fix the crash on startup");
+    }
+
+    #[test]
+    fn prose_after_a_closing_name_is_not_a_closing_tag() {
+        let t = "<T> appears in the error. Fix the crash on startup. The log ends with </T unexpected token>";
+        assert_eq!(strip_tagged_blocks(t), t);
+        let t = "<pasted_content>log </pasted_content is wrong, see a > b; more log</pasted_content> fix the crash on startup";
+        assert_eq!(strip_tagged_blocks(t), " fix the crash on startup");
     }
 
     fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
