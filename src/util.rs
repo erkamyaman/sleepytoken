@@ -25,12 +25,23 @@ pub fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
+/// The part of a path after `~/`, with `/` between its folders on Windows too, so it reads
+/// `~/notes/IDEAS.md` and not `~/notes\IDEAS.md`. `expand` reads it back either way.
+fn under_home(rest: &Path) -> String {
+    let rest = rest.display().to_string();
+    if cfg!(windows) {
+        rest.replace('\\', "/")
+    } else {
+        rest
+    }
+}
+
 pub fn tilde(path: &Path) -> String {
     let home = home();
     match path.strip_prefix(&home) {
         // The home folder itself is `~`, as `expand` reads it, not `~/`.
         Ok(rest) if !home.as_os_str().is_empty() && rest.as_os_str().is_empty() => "~".into(),
-        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", under_home(rest)),
         _ => path.display().to_string(),
     }
 }
@@ -48,7 +59,7 @@ pub fn shell_path(path: &Path) -> String {
         c.is_ascii_alphanumeric() || "/._-+@%,:=".contains(c) || (cfg!(windows) && c == '\\')
     };
     let (head, rest) = match path.strip_prefix(&home) {
-        Ok(rel) if !home.as_os_str().is_empty() => ("~/", rel.display().to_string()),
+        Ok(rel) if !home.as_os_str().is_empty() => ("~/", under_home(rel)),
         _ => ("", path.display().to_string()),
     };
     if !rest.is_empty() && rest.chars().all(plain) {
@@ -709,6 +720,28 @@ mod tests {
         assert_eq!(shell_path(&home.join("Kaan's app")), "~/'Kaan'\\''s app'");
         assert_eq!(shell_path(Path::new("/srv/app")), "/srv/app");
         assert_eq!(shell_path(Path::new("/srv/my app")), "'/srv/my app'");
+    }
+
+    #[test]
+    fn a_path_under_home_reads_with_slashes_only() {
+        let home = home();
+        let note = home.join("notes").join("IDEAS.md");
+        assert_eq!(tilde(&note), "~/notes/IDEAS.md");
+        assert_eq!(expand(&tilde(&note)), note);
+        assert_eq!(
+            shell_path(&home.join("My Projects").join("app")),
+            "~/'My Projects/app'"
+        );
+        assert_eq!(shell_path(&home.join("code").join("app")), "~/code/app");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_unix_file_name_stays() {
+        let note = home().join(r"notes\draft.md");
+        assert_eq!(tilde(&note), r"~/notes\draft.md");
+        assert_eq!(expand(&tilde(&note)), note);
+        assert_eq!(shell_path(&note), r"~/'notes\draft.md'");
     }
 
     #[test]

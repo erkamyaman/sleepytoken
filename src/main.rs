@@ -299,9 +299,18 @@ enum PinKey {
 /// queued with a trailing separator still matches the same folder pinned now, and plain text is compared
 /// lowercased with runs of whitespace collapsed to a single space. The two kinds stay distinct so a
 /// capitalized plain-text pin like `Continue /path` never collides with a real `continue /path` folder pin.
+/// On Windows a folder is compared with `/` between its parts, so `~/nights\task`, as reports wrote it
+/// before, matches `~/nights/task`, as they write it now.
 fn same_pin_text(line: &str) -> PinKey {
     match line.strip_prefix("continue ") {
-        Some(folder) => PinKey::Continue(trim_folder(folder.trim())),
+        Some(folder) => {
+            let folder = trim_folder(folder.trim());
+            PinKey::Continue(if cfg!(windows) {
+                folder.replace('\\', "/")
+            } else {
+                folder
+            })
+        }
         None => PinKey::Text(
             line.split_whitespace()
                 .collect::<Vec<_>>()
@@ -973,6 +982,22 @@ mod tests {
             same_pin_text("Write a haiku  about tokens"),
             same_pin_text("write a haiku about tokens")
         );
+    }
+
+    #[test]
+    fn a_continue_pin_matches_across_separators_only_on_windows() {
+        let old = same_pin_text("continue ~/nights\\task");
+        let new = same_pin_text("continue ~/nights/task");
+        if cfg!(windows) {
+            assert_eq!(old, new);
+            assert_eq!(
+                same_pin_text("continue C:\\nights\\task\\"),
+                same_pin_text("continue C:/nights/task")
+            );
+        } else {
+            // A `\` is part of a file name on Unix.
+            assert_ne!(old, new);
+        }
     }
 
     #[test]
