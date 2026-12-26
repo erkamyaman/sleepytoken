@@ -273,6 +273,7 @@ markdown = ["~/vault"]          # note folders (replaces the defaults)
 org = ["~/org"]                 # org folders or files (default: the markdown folders;
                                 # without those, ~/org, ~/Org, ~/Documents/org, ~/notes, ~/Notes)
 exclude = ["~/vault/Private"]   # files or folders not to read as notes
+skip_issues = ["me/app#12"]     # GitHub issues never to pick (owner/repo#12 or the issue's URL)
 repos = ["~/code"]              # where your repositories are
 
 [agents.gemini]

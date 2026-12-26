@@ -119,6 +119,58 @@ fn github_from(
     items
 }
 
+/// The repository and number of a `skip_issues` entry, written `owner/repo#12` or as the
+/// issue's URL.
+fn skip_target(entry: &str) -> Option<(&str, u64)> {
+    let entry = entry.trim();
+    let url = entry
+        .strip_prefix("https://")
+        .or_else(|| entry.strip_prefix("http://"));
+    let (repo, number) = match url {
+        Some(url) => {
+            let path = url.strip_prefix("www.").unwrap_or(url);
+            let path = path.strip_prefix("github.com/")?;
+            // A link copied from the browser may point at one comment.
+            let path = path.split(['#', '?']).next()?.trim_end_matches('/');
+            path.rsplit_once("/issues/")?
+        }
+        None => entry.split_once('#')?,
+    };
+    let (owner, name) = repo.split_once('/')?;
+    let part = |p: &str| {
+        !matches!(p, "" | "." | "..")
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    let digits = number.bytes().all(|b| b.is_ascii_digit());
+    let number = number.parse().ok().filter(|n| digits && *n > 0)?;
+    (part(owner) && part(name)).then_some((repo, number))
+}
+
+/// Whether the issue at `url` is listed in `sources.skip_issues`.
+pub fn skipped(url: &str, skip: &[String]) -> bool {
+    skip.iter()
+        .filter_map(|entry| skip_target(entry))
+        .any(|(repo, number)| {
+            url.eq_ignore_ascii_case(&format!("https://github.com/{repo}/issues/{number}"))
+        })
+}
+
+/// What `config` and a run say about the `skip_issues` entries that skip nothing.
+pub fn skip_problem(skip: &[String]) -> Option<String> {
+    let bad: Vec<String> = skip
+        .iter()
+        .filter(|entry| skip_target(entry).is_none())
+        .map(|entry| format!("{entry:?}"))
+        .collect();
+    (!bad.is_empty()).then(|| {
+        format!(
+            "skip_issues ignores {}: write owner/repo#12 or the issue's URL",
+            bad.join(", ")
+        )
+    })
+}
+
 /// The local clone an issue of `name_with_owner` (like `foo/api`) belongs to.
 /// Clones are first narrowed to those whose folder is named `name`. When
 /// more than one is left, as with `~/foo/api` and `~/bar/api`, the clone with
@@ -744,6 +796,69 @@ mod tests {
         let (items, problems) = searched(rows(1000), rows(1000));
         assert_eq!(items, 1000);
         assert_eq!(problems.len(), 2, "{problems:?}");
+    }
+
+    #[test]
+    fn skip_list_takes_owner_repo_number_and_issue_urls() {
+        use super::skipped;
+        for entry in [
+            "Me/app#12",
+            " me/app#12 ",
+            "https://github.com/Me/app/issues/12",
+            " https://github.com/me/app/issues/12/ ",
+            "http://www.github.com/me/app/issues/12#issuecomment-4",
+            "https://github.com/me/app/issues/12?x=1",
+        ] {
+            let skip = [entry.to_string()];
+            assert!(
+                skipped("https://github.com/me/app/issues/12", &skip),
+                "{entry}"
+            );
+            assert!(
+                !skipped("https://github.com/me/app/issues/1", &skip),
+                "{entry}"
+            );
+            assert!(
+                !skipped("https://github.com/me/other/issues/12", &skip),
+                "{entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_skip_entries_are_reported() {
+        use super::skip_problem;
+        let good = [
+            "me/app#12",
+            "A-b/c.d_e#3",
+            "https://github.com/me/app/issues/12",
+        ]
+        .map(String::from);
+        assert_eq!(skip_problem(&good), None);
+        assert_eq!(skip_problem(&[]), None);
+        for bad in [
+            "",
+            "  ",
+            "#12",
+            "me/app",
+            "app#12",
+            "me/app#",
+            "me/app#0",
+            "me/app#+1",
+            "me/app#12a",
+            "me/app/x#12",
+            "me/a pp#12",
+            "me/app\0#12",
+            "me/..#12",
+            "https://github.com/me/app",
+            "https://github.com/me/app/pull/12",
+            "https://gitlab.com/me/app/issues/12",
+        ] {
+            let problem = skip_problem(&[bad.to_string(), "me/app#1".to_string()]);
+            let problem = problem.unwrap_or_else(|| panic!("{bad:?} was not reported"));
+            assert!(problem.contains(&format!("{bad:?}")), "{problem}");
+            assert!(!problem.contains("me/app#1\""), "{problem}");
+        }
     }
 
     #[test]

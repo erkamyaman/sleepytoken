@@ -127,7 +127,8 @@ pub fn collect(cfg: &Config, agents: &[Agent]) -> (Vec<Item>, Vec<SourceReport>)
     }
     if cfg.source_on("github") {
         let mut problems = Vec::new();
-        if let Some(found) = trackers::github(&repo_list, |p| problems.push(p)) {
+        if let Some(mut found) = trackers::github(&repo_list, |p| problems.push(p)) {
+            found.retain(|item| !trackers::skipped(&item.location, &cfg.sources.skip_issues));
             let mut note = "assigned or opened by you".to_string();
             // A night prints no source notes, so the problems are printed here.
             for problem in &problems {

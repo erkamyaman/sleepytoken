@@ -49,3 +49,36 @@ fn a_failed_issue_search_is_reported_by_ideas() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("incomplete"), "{stdout}{stderr}");
 }
+
+/// A `skip_issues` entry that skips nothing is named by `config` and when a run starts.
+#[test]
+fn a_malformed_skip_entry_is_reported_by_config_and_run() {
+    let root = tempfile::tempdir().unwrap();
+    // A stand-in agent, so the dry run does not depend on one being installed.
+    let (shell, flag) = if cfg!(windows) {
+        (std::env::var("ComSpec").unwrap(), "/C")
+    } else {
+        ("/bin/sh".to_string(), "-c")
+    };
+    let extra = format!(
+        "skip_issues = [\"#12\", \"me/app#3\"]\n\
+         [agents.standin]\ncommand = ['{shell}', '{flag}', 'exit 0', '{{prompt}}']\n"
+    );
+    for args in [
+        &["config"][..],
+        &["run", "--dry-run", "--for", "1m", "--agents", "standin"][..],
+    ] {
+        let out = sleepytoken(root.path(), &extra, args);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(
+            stdout.contains("skip_issues ignores \"#12\""),
+            "{args:?}: {stdout}"
+        );
+        assert!(!stdout.contains("me/app#3"), "{args:?}: {stdout}");
+    }
+}
