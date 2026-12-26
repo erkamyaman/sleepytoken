@@ -1,5 +1,7 @@
+mod common;
+
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `sleepytoken report | head` closes stdout after the first read. The report
 /// must stop quietly instead of panicking on the broken pipe (issue #358).
@@ -21,7 +23,7 @@ fn report_does_not_panic_when_stdout_closes_early() {
     }
     std::fs::write(night.join("REPORT.md"), report).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(tmp.path())
         .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
         .env("NO_COLOR", "1")
         .arg("report")

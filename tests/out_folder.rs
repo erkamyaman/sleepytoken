@@ -1,7 +1,7 @@
-use std::process::Command;
+mod common;
 
 fn run(root: &std::path::Path, config: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    common::sleepytoken(root)
         .env("SLEEPYTOKEN_HOME", root)
         .env("HOME", root)
         .env("NO_COLOR", "1")
@@ -73,7 +73,7 @@ fn a_relative_out_folder_is_named_by_its_full_path() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(&root_path)
         .current_dir(&work)
         .env("SLEEPYTOKEN_HOME", &root_path)
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")

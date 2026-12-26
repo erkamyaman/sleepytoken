@@ -1,4 +1,4 @@
-use std::process::Command;
+mod common;
 
 #[test]
 fn zero_days_in_the_config_is_rejected() {
@@ -10,7 +10,7 @@ fn zero_days_in_the_config_is_rejected() {
         &["ideas"][..],
         &["config"][..],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let output = common::sleepytoken(root.path())
             .env("SLEEPYTOKEN_HOME", root.path())
             .env("HOME", root.path())
             .arg("--config")
@@ -27,7 +27,7 @@ fn zero_days_in_the_config_is_rejected() {
     }
     // One day is a window.
     std::fs::write(&config, "days = 1\n").unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(root.path())
         .env("SLEEPYTOKEN_HOME", root.path())
         .env("HOME", root.path())
         .arg("--config")

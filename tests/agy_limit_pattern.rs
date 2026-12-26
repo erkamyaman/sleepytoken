@@ -1,7 +1,7 @@
 // The fake agent is a POSIX shell command, as in tests/night.rs.
 #![cfg(unix)]
 
-use std::process::Command;
+mod common;
 
 fn run_agy(reply: &str) -> String {
     let root = tempfile::tempdir().unwrap();
@@ -12,7 +12,7 @@ fn run_agy(reply: &str) -> String {
         format!("[sources]\nonly = []\n[agents.agy]\ncommand = [\"sh\", \"-c\", \"{echo}\", \"{{prompt}}\"]\n"),
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(root.path())
         .env("NO_COLOR", "1")
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("HOME", root.path())

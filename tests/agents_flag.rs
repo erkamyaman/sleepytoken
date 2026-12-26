@@ -1,4 +1,6 @@
-use std::process::{Command, Stdio};
+mod common;
+
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 #[test]
@@ -23,7 +25,7 @@ fn unknown_agents_are_named_before_the_night_starts() {
             args.push(&out_arg);
         }
         let started = Instant::now();
-        let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let output = common::sleepytoken(root.path())
             .env("SLEEPYTOKEN_HOME", root.path())
             .args(&args)
             .output()
@@ -53,7 +55,7 @@ fn a_custom_agent_given_by_path_is_named_by_its_path_when_missing() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(root.path())
         .env("SLEEPYTOKEN_HOME", root.path())
         .env("HOME", root.path())
         .env("PATH", root.path())
@@ -83,7 +85,7 @@ fn missing_agents_are_reported_before_the_night_starts() {
         .to_string();
 
     let deadline = Instant::now() + Duration::from_secs(5);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(root.path())
         .env("SLEEPYTOKEN_HOME", root.path())
         .env("HOME", root.path())
         .env("PATH", root.path())
@@ -127,7 +129,7 @@ fn an_agent_turned_off_in_the_config_is_not_reported_as_unknown() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(root.path())
         .env("SLEEPYTOKEN_HOME", root.path())
         .args(["run", "--dry-run", "--agents", "codex"])
         .output()
@@ -151,7 +153,7 @@ fn status_lists_an_agent_turned_off_in_the_config() {
     )
     .unwrap();
     let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let output = common::sleepytoken(root.path())
             .env("SLEEPYTOKEN_HOME", root.path())
             .env("HOME", root.path())
             .env("PATH", root.path())
@@ -190,7 +192,7 @@ fn status_lists_an_agent_turned_off_in_the_config() {
 fn spaces_and_a_trailing_comma_in_agents_are_not_names() {
     let root = tempfile::tempdir().unwrap();
     for list in ["claude, codex", " codex ,claude", "claude,codex,"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let output = common::sleepytoken(root.path())
             .env("SLEEPYTOKEN_HOME", root.path())
             .env("HOME", root.path())
             .env("PATH", root.path())
@@ -211,7 +213,7 @@ fn spaces_and_a_trailing_comma_in_agents_are_not_names() {
 fn with_no_agent_installed_the_looked_for_list_names_the_command() {
     let root = tempfile::tempdir().unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(root.path())
         .env("SLEEPYTOKEN_HOME", root.path())
         .env("HOME", root.path())
         .env("PATH", root.path())

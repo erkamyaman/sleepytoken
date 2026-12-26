@@ -1,5 +1,7 @@
+mod common;
+
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `sleepytoken status | head` closes stdout after the first lines. The status
 /// listing must stop quietly instead of panicking on the broken pipe.
@@ -7,7 +9,7 @@ use std::process::{Command, Stdio};
 fn status_does_not_panic_when_stdout_closes_early() {
     let tmp = tempfile::tempdir().unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(tmp.path())
         .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
         .env("PATH", tmp.path())
         .env("NO_COLOR", "1")

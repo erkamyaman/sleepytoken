@@ -1,7 +1,9 @@
+mod common;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::time::{Duration, Instant};
 
 /// A `serve` process on a port the system picked, so the test never collides with a real one.
@@ -12,7 +14,7 @@ struct Page {
 
 impl Page {
     fn start(root: &Path, config: &Path) -> Page {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let mut child = common::sleepytoken(root)
             .env("SLEEPYTOKEN_HOME", root)
             .env("HOME", root)
             .env("PATH", root)
@@ -195,7 +197,7 @@ fn a_pin_from_the_page_is_the_pin_the_command_writes() {
     assert!(queue.contains("- write the release notes"), "{queue}");
 
     // The same line pinned through the page and through the command is one task, not two.
-    let pinned = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let pinned = common::sleepytoken(&root)
         .env("SLEEPYTOKEN_HOME", &root)
         .env("HOME", &root)
         .env("NO_COLOR", "1")

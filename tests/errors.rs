@@ -1,4 +1,4 @@
-use std::process::Command;
+mod common;
 
 /// Errors go to stderr, so a script reading `ideas --json` from stdout never gets the error text
 /// instead of JSON (issue #71).
@@ -7,7 +7,7 @@ fn errors_go_to_stderr_and_stdout_stays_empty() {
     let tmp = tempfile::tempdir().unwrap();
     let missing = tmp.path().join("nope").join("config.toml");
     for args in [&["status"][..], &["ideas", "--json"][..]] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let out = common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("NO_COLOR", "1")
             .arg("--config")
@@ -33,7 +33,7 @@ fn a_missing_night_folder_is_reported_as_missing() {
     let tmp = tempfile::tempdir().unwrap();
     let missing = tmp.path().join("2026-12-08-typo");
     for cmd in ["report", "replay"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let out = common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("NO_COLOR", "1")
             .arg(cmd)
@@ -77,7 +77,7 @@ fn report_and_replay_accept_a_bare_night_name_from_the_out_folder() {
     )
     .unwrap();
 
-    let report = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let report = common::sleepytoken(&state)
         .current_dir(&elsewhere)
         .env("SLEEPYTOKEN_HOME", &state)
         .env("NO_COLOR", "1")
@@ -96,7 +96,7 @@ fn report_and_replay_accept_a_bare_night_name_from_the_out_folder() {
         "stdout: {report_stdout}"
     );
 
-    let replay = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let replay = common::sleepytoken(&state)
         .current_dir(&elsewhere)
         .env("SLEEPYTOKEN_HOME", &state)
         .env("NO_COLOR", "1")
@@ -122,7 +122,7 @@ fn report_and_replay_accept_a_bare_night_name_from_the_out_folder() {
 fn a_missing_out_folder_reads_as_no_night_yet() {
     let tmp = tempfile::tempdir().unwrap();
     for cmd in ["report", "replay"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let out = common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("HOME", tmp.path())
             .env("NO_COLOR", "1")
@@ -152,7 +152,7 @@ fn an_existing_night_folder_keeps_the_running_messages() {
         ),
         ("replay", "has no events"),
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let out = common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("NO_COLOR", "1")
             .arg(cmd)
@@ -174,7 +174,7 @@ fn ideas_limit_zero_is_refused() {
         &["ideas", "--limit", "0"][..],
         &["ideas", "--limit", "0", "--json"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let out = common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("HOME", tmp.path())
             .env("NO_COLOR", "1")
@@ -210,7 +210,7 @@ fn reserve_takes_a_percent_sign() {
     )
     .unwrap();
     let run = |value: &str| {
-        Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        common::sleepytoken(tmp.path())
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
             .env("HOME", tmp.path())
             .env("NO_COLOR", "1")

@@ -1,12 +1,13 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::json;
 
 fn idea_texts(home: &Path, config: &Path) -> Vec<String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(home)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env("SLEEPYTOKEN_HOME", home.join("state"))
