@@ -9,6 +9,7 @@ fn status_does_not_panic_when_stdout_closes_early() {
 
     let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
         .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
+        .env("PATH", tmp.path())
         .env("NO_COLOR", "1")
         .args(["status"])
         .stdout(Stdio::piped())

@@ -216,7 +216,8 @@ fn reserve_takes_a_percent_sign() {
             .env("NO_COLOR", "1")
             .arg("--config")
             .arg(&config)
-            .args(["run", "--dry-run", "--for", "1m", "--reserve", value])
+            .args(["run", "--dry-run", "--for", "1m", "--agents", "gemini"])
+            .args(["--reserve", value])
             .output()
             .unwrap()
     };

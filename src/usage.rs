@@ -1,7 +1,8 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local, TimeZone};
 use serde_json::Value;
@@ -160,7 +161,73 @@ fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
 
 fn claude(agent: &Agent) -> Usage {
     let matcher = limits::Matcher::new(&agent.limit_patterns);
-    claude_files(&newest_files(agent, 6, 7), &matcher, Local::now())
+    let hit = claude_files(&newest_files(agent, 6, 7), &matcher, Local::now());
+    match claude_usage(agent) {
+        Some(usage) if hit.blocked_until > usage.blocked_until => Usage {
+            blocked_until: hit.blocked_until,
+            note: hit.note,
+            ..usage
+        },
+        Some(usage) => usage,
+        None => hit,
+    }
+}
+
+const CLAUDE_USAGE_TTL: Duration = Duration::from_secs(5 * 60);
+
+fn claude_usage(agent: &Agent) -> Option<Usage> {
+    static ANSWERS: Mutex<BTreeMap<String, (Instant, String)>> = Mutex::new(BTreeMap::new());
+    let bin = agent
+        .path
+        .as_deref()
+        .or_else(|| agent.command.first().map(Path::new))
+        .filter(|bin| bin.file_stem().is_some_and(|name| name == "claude"))?;
+    let mut answers = ANSWERS.lock().unwrap_or_else(|e| e.into_inner());
+    if answers
+        .get(&agent.name)
+        .is_none_or(|(at, _)| at.elapsed() >= CLAUDE_USAGE_TTL)
+    {
+        let mut cmd = Command::new(bin);
+        cmd.args(["-p", "/usage", "--output-format", "json"])
+            .args(["--safe-mode", "--no-session-persistence"])
+            .envs(agent.env.iter().map(|(k, v)| (k, v)));
+        let text = util::run_capture(&mut cmd, Duration::from_secs(30))
+            .filter(|out| out.ok)
+            .map(|out| out.stdout)
+            .unwrap_or_default();
+        answers.insert(agent.name.clone(), (Instant::now(), text));
+    }
+    claude_json(&answers.get(&agent.name)?.1, Local::now())
+}
+
+pub fn claude_json(text: &str, now: DateTime<Local>) -> Option<Usage> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let report = find_key(&value, "result")?.as_str()?;
+    let window = |label: &str| -> Option<(f64, Option<DateTime<Local>>)> {
+        let line = report.lines().find_map(|l| l.strip_prefix(label))?;
+        let (used, rest) = line.split_once("% used")?;
+        let used: f64 = used.trim().parse().ok()?;
+        let reset = limits::parse_reset(rest, now);
+        let expired = reset.is_some_and(|r| r <= now);
+        let left = if expired {
+            100.0
+        } else {
+            (100.0 - used).max(0.0)
+        };
+        Some((left, reset.filter(|_| !expired)))
+    };
+    let mut usage = Usage::default();
+    if let Some((left, reset)) = window("Current session:") {
+        usage.left_percent = Some(left);
+        usage.resets_at = reset;
+        usage.blocked_until = reset.filter(|_| left <= 0.0);
+    }
+    if let Some((left, reset)) = window("Current week (all models):") {
+        usage.weekly_left_percent = Some(left);
+        usage.blocked_until = reset.filter(|_| left <= 0.0).max(usage.blocked_until);
+    }
+    usage.note = Some("from claude /usage".into());
+    (usage.left_percent.is_some() || usage.weekly_left_percent.is_some()).then_some(usage)
 }
 
 /// How long after a limit a reply in another session can still belong to a request sent before it.
@@ -1027,6 +1094,197 @@ mod tests {
                 Some("Weekly limit reached ∙ resets Dec 18, 9am")
             );
         }
+    }
+
+    fn claude_report(windows: &str) -> String {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "num_turns": 0,
+            "result": format!(
+                "You are currently using your subscription to power your Claude Code usage\n\n\
+                 {windows}\n\nWhat's contributing to your usage?\nLast 7d · 12 sessions"
+            ),
+        })
+        .to_string()
+    }
+
+    fn new_york(day: u32, hour: u32, minute: u32) -> DateTime<Local> {
+        chrono_tz::America::New_York
+            .with_ymd_and_hms(2026, 12, day, hour, minute, 0)
+            .unwrap()
+            .with_timezone(&Local)
+    }
+
+    #[test]
+    fn reads_claude_usage_json() {
+        let now = new_york(9, 14, 30);
+        let both = claude_report(
+            "Current session: 35% used · resets Dec 9 at 5:10pm (America/New_York)\n\
+             Current week (all models): 20% used · day 4 of 7 · resets Dec 12 at 9am (America/New_York)\n\
+             Current week (Sonnet only): 90% used · resets Dec 12 at 9am (America/New_York)",
+        );
+        let usage = claude_json(&both, now).unwrap();
+        assert_eq!(usage.left_percent, Some(65.0));
+        assert_eq!(usage.weekly_left_percent, Some(80.0));
+        assert_eq!(usage.resets_at, Some(new_york(9, 17, 10)));
+        assert!(usage.blocked_until.is_none());
+        let verbose = format!("[{{\"type\":\"system\"}},{both}]");
+        assert_eq!(claude_json(&verbose, now).unwrap().left_percent, Some(65.0));
+
+        let week = claude_report(
+            "Current week (all models): 40% used · resets Dec 12 at 9am (America/New_York)",
+        );
+        let usage = claude_json(&week, now).unwrap();
+        assert_eq!(usage.left_percent, None);
+        assert_eq!(usage.weekly_left_percent, Some(60.0));
+        assert!(usage.resets_at.is_none() && usage.blocked_until.is_none());
+    }
+
+    #[test]
+    fn claude_full_window_blocks_until_reset() {
+        let now = new_york(9, 14, 30);
+        let read = |session: &str, week: &str| {
+            let report = claude_report(&format!(
+                "Current session: {session} (America/New_York)\n\
+                 Current week (all models): {week} (America/New_York)"
+            ));
+            claude_json(&report, now).unwrap()
+        };
+        let usage = read(
+            "100% used · resets Dec 9 at 5:10pm",
+            "45% used · resets Dec 12 at 9am",
+        );
+        assert_eq!(usage.left_percent, Some(0.0));
+        assert_eq!(usage.blocked_until, Some(new_york(9, 17, 10)));
+
+        let usage = read(
+            "100% used · resets Dec 9 at 5:10pm",
+            "103% used · day 4 of 7 · resets Dec 12 at 9am",
+        );
+        assert_eq!(usage.weekly_left_percent, Some(0.0));
+        assert_eq!(usage.blocked_until, Some(new_york(12, 9, 0)));
+
+        let usage = read(
+            "100% used · resets Dec 9 at 2:20pm",
+            "45% used · resets Dec 12 at 9am",
+        );
+        assert_eq!(usage.left_percent, Some(100.0));
+        assert!(usage.resets_at.is_none() && usage.blocked_until.is_none());
+    }
+
+    #[test]
+    fn claude_json_needs_a_window_it_can_read() {
+        let now = Local::now();
+        for text in [
+            "",
+            "error: unknown option '--safe-mode'",
+            "Current session: 35% used",
+            "[]",
+            r#"{"type":"result","is_error":true}"#,
+            r#"{"type":"result","result":"Estimated cost:        $0.0000\nTotal duration (API):  0s"}"#,
+        ] {
+            assert!(claude_json(text, now).is_none(), "{text}");
+        }
+        for windows in [
+            "",
+            "Current session: nearly half used",
+            "Current week (Sonnet only): 35% used",
+        ] {
+            assert!(
+                claude_json(&claude_report(windows), now).is_none(),
+                "{windows}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_usage_joins_the_command_and_the_session_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        std::fs::create_dir_all(home.join("projects/p")).unwrap();
+        let asked = tmp.path().join("asked");
+        let shown = |hours: i64| {
+            let at = Local::now() + chrono::Duration::hours(hours);
+            at.format("%b %-d, %Y at %-I:%M%P").to_string()
+        };
+        let report = claude_report(&format!(
+            "Current session: 30% used · resets {}\nCurrent week (all models): 55% used · resets {}",
+            shown(2),
+            shown(48)
+        ));
+        let agent = |name: &str, code: i32| {
+            let bin = tmp.path().join(name).join("claude");
+            std::fs::create_dir(bin.parent().unwrap()).unwrap();
+            let asked = asked.display();
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\necho \"{name} $CLAUDE_CONFIG_DIR $*\" >> '{asked}'\ncat <<'EOF'\n{report}\nEOF\nexit {code}\n"),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let home = home.to_string_lossy().into_owned();
+            Agent {
+                name: name.into(),
+                path: Some(bin),
+                like: Some("claude".into()),
+                env: vec![("CLAUDE_CONFIG_DIR".into(), home.clone())],
+                command: vec!["claude".into()],
+                usage: UsageKind::Claude,
+                limit_patterns: vec![],
+                sessions: vec![crate::agents::SessionDir {
+                    dir: format!("{home}/projects"),
+                    exts: vec!["jsonl".into()],
+                    contains: None,
+                }],
+                reserve_percent: None,
+                weekly_reserve_percent: None,
+                daily_requests: None,
+                stop: None,
+            }
+        };
+        let (works, fails) = (agent("works", 0), agent("fails", 1));
+        let mut wrapper = agent("wrapper", 0);
+        let script = tmp.path().join("wrapper/my-claude.sh");
+        std::fs::rename(wrapper.path.as_ref().unwrap(), &script).unwrap();
+        wrapper.path = Some(script);
+
+        let usage = read(&works);
+        assert_eq!(usage.left_percent, Some(70.0));
+        assert_eq!(usage.weekly_left_percent, Some(45.0));
+        assert!(usage.resets_at.is_some() && usage.blocked_until.is_none());
+        assert!(read(&fails).min_left_percent().is_none());
+        assert!(read(&wrapper).min_left_percent().is_none());
+
+        let limit = format!("You've hit your Opus limit · resets {}", shown(72));
+        std::fs::write(
+            home.join("projects/p/s.jsonl"),
+            format!(
+                "{{\"type\":\"assistant\",\"isApiErrorMessage\":true,\"timestamp\":\"{}\",\"message\":{{\"content\":\"{limit}\"}}}}\n",
+                Local::now().to_rfc3339()
+            ),
+        )
+        .unwrap();
+        let (usage, before) = (read(&works), read(&fails));
+        assert_eq!(usage.left_percent, Some(70.0));
+        assert!(before.blocked_until.is_some() && before.min_left_percent().is_none());
+        for usage in [usage, before] {
+            assert_eq!(
+                usage.blocked_until,
+                limits::parse_reset(&limit, Local::now())
+            );
+            assert_eq!(usage.note.as_deref(), Some(limit.as_str()));
+        }
+
+        let args = "-p /usage --output-format json --safe-mode --no-session-persistence";
+        let home = home.display();
+        assert_eq!(
+            std::fs::read_to_string(&asked).unwrap(),
+            format!("works {home} {args}\nfails {home} {args}\n")
+        );
     }
 
     #[test]

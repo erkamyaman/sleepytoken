@@ -5,6 +5,7 @@ fn run(root: &std::path::Path, config: &std::path::Path, args: &[&str]) -> std::
         .env("SLEEPYTOKEN_HOME", root)
         .env("HOME", root)
         .env("USERPROFILE", root)
+        .env("PATH", root)
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CODEX_HOME")
         .env("NO_COLOR", "1")

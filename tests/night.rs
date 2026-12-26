@@ -510,7 +510,11 @@ fn dry_run_lists_the_prompt_and_pins_and_keeps_the_queue() {
         first < prompt && prompt < pinned && pinned < ideas,
         "{stdout}"
     );
-    let status = sleepytoken(&root, &config).arg("status").output().unwrap();
+    let status = sleepytoken(&root, &config)
+        .arg("status")
+        .env("PATH", &root)
+        .output()
+        .unwrap();
     let status = String::from_utf8_lossy(&status.stdout);
     assert!(status.contains("1 pinned for tonight"), "{status}");
     assert!(!out_dir.exists());

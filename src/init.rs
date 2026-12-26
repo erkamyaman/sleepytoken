@@ -49,11 +49,13 @@ pub fn validate_wake(raw: &str) -> Result<NaiveTime> {
 }
 
 /// `has_usage` is true only when the agent reports a percent left, which `reserve_percent` needs.
-/// Claude's reader finds limit messages but no percent, so a reserve there would do nothing.
 fn detected(agent: &agents::Agent) -> DetectedAgent {
     DetectedAgent {
         name: agent.name.clone(),
-        has_usage: matches!(agent.usage, UsageKind::Codex | UsageKind::Agy),
+        has_usage: matches!(
+            agent.usage,
+            UsageKind::Claude | UsageKind::Codex | UsageKind::Agy
+        ),
     }
 }
 
@@ -613,13 +615,17 @@ fn format_show_with(
                 && over.like.is_none()
                 && over.config_dir.is_none()
                 && over.command.as_ref().is_none_or(|cmd| cmd.is_empty());
-            // A reserve needs a percent left, which only Codex, `agy` and Gemini with
+            // A reserve needs a percent left, which only Claude, Codex, `agy` and Gemini with
             // `daily_requests` report (#317): say so instead of showing it as set. A disabled
             // or unknown agent already says why it does nothing, so it gets no second note.
-            // Only Codex and `agy` report a weekly number.
+            // Only Claude, Codex and `agy` report a weekly number.
             let agent = agents.iter().find(|a| &a.name == name);
-            let weekly_known =
-                agent.is_some_and(|a| matches!(a.usage, UsageKind::Codex | UsageKind::Agy));
+            let weekly_known = agent.is_some_and(|a| {
+                matches!(
+                    a.usage,
+                    UsageKind::Claude | UsageKind::Codex | UsageKind::Agy
+                )
+            });
             let runs = !ignored && over.enabled != Some(false);
             let reserve_unused = over.reserve_percent.is_some_and(|r| r > 0.0)
                 && runs
@@ -745,12 +751,13 @@ mod tests {
         };
         let answers = InitAnswers::default();
 
-        let text = render_config(&pick(&["claude", "codex"]), &answers);
+        let text = render_config(&pick(&["claude", "codex", "grok"]), &answers);
         let cfg: Config = toml::from_str(&text).unwrap();
+        assert_eq!(cfg.agents["claude"].reserve_percent, Some(20.0));
         assert_eq!(cfg.agents["codex"].reserve_percent, Some(20.0));
-        assert!(!cfg.agents.contains_key("claude"));
+        assert!(!cfg.agents.contains_key("grok"));
 
-        let text = render_config(&pick(&["claude"]), &answers);
+        let text = render_config(&pick(&["grok"]), &answers);
         let cfg: Config = toml::from_str(&text).unwrap();
         assert!(cfg.agents.is_empty());
         assert!(text.contains("# [agents.codex]"));
@@ -1185,6 +1192,8 @@ command = ["my-agent", "--prompt", "{prompt}"]
     fn format_show_marks_a_reserve_on_an_agent_with_no_percent_left() {
         let cfg: Config = toml::from_str(
             r#"
+[agents.grok]
+reserve_percent = 20
 [agents.claude]
 reserve_percent = 20
 [agents.codex]
@@ -1205,9 +1214,10 @@ daily_requests = 1000
                 .to_string()
         };
         assert!(
-            line("claude").ends_with("reserve 20% (not used: claude reports no percent left)"),
+            line("grok").ends_with("reserve 20% (not used: grok reports no percent left)"),
             "{out}"
         );
+        assert!(line("claude").ends_with("reserve 20%"), "{out}");
         assert!(line("codex").ends_with("reserve 20%"), "{out}");
         assert!(line("agy").ends_with("reserve 20%"), "{out}");
         assert!(line("gemini").ends_with("reserve 20%"), "{out}");

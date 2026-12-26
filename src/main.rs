@@ -512,12 +512,10 @@ fn real_main(cli: Cli) -> Result<()> {
                     );
                     continue;
                 }
+                ui::safe_print!("  {} ", ui::bold(&format!("{:<8}", agent.name)));
+                let _ = std::io::stdout().flush();
                 let usage = usage::read(&agent);
-                ui::safe_println!(
-                    "  {} {}",
-                    ui::bold(&format!("{:<8}", agent.name)),
-                    night::usage_line(&agent, &usage)
-                );
+                ui::safe_println!("{}", night::usage_line(&agent, &usage));
             }
             let queued = std::fs::read_to_string(night::queue_path()).unwrap_or_default();
             let n = tasks::queue_items(&queued).len();

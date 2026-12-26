@@ -114,8 +114,10 @@ fn sleep_until(when: DateTime<Local>) {
 }
 
 fn supports_reserve(agent: &Agent) -> bool {
-    matches!(agent.usage, UsageKind::Codex | UsageKind::Agy)
-        || (agent.usage == UsageKind::Gemini && agent.daily_requests.is_some())
+    matches!(
+        agent.usage,
+        UsageKind::Claude | UsageKind::Codex | UsageKind::Agy
+    ) || (agent.usage == UsageKind::Gemini && agent.daily_requests.is_some())
 }
 
 /// The reserve that holds the agent back: the percent left, the reserve, and whether it is the
@@ -1572,7 +1574,8 @@ fn worker(i: usize, shared: &Mutex<Shared>, log: &Log, opts: &Options, night: &P
             .join(format!("{run_no:02}-{me}-{label}.log"));
         let live_usage = matches!(
             agent.usage,
-            crate::agents::UsageKind::Codex
+            crate::agents::UsageKind::Claude
+                | crate::agents::UsageKind::Codex
                 | crate::agents::UsageKind::Agy
                 | crate::agents::UsageKind::Gemini
         );
@@ -2076,6 +2079,17 @@ mod tests {
         assert_eq!(choose(&limited[1..], "codex", &["claude"]), Some(0));
         let none = vec![task("x", Status::Done, None, 1)];
         assert_eq!(choose(&none, "claude", &["codex"]), None);
+    }
+
+    #[test]
+    fn the_reserve_flag_reaches_every_agent_that_reports_a_percent() {
+        let all = agents::all(&crate::config::Config::default());
+        let reached: Vec<&str> = all
+            .iter()
+            .filter(|a| supports_reserve(a))
+            .map(|a| a.name.as_str())
+            .collect();
+        assert_eq!(reached, ["claude", "codex", "agy"]);
     }
 
     #[test]

@@ -62,7 +62,7 @@ A night looks like this (example):
 ```text
 ☾ sleepytoken v1.1.0
 23:41 → 07:30 (7h 49m) · 90m/run · max 6 tasks · results in ~/sleepytoken/2026-12-08 · Ctrl-C stops and still writes the report
-  claude   ············ no usage report · runs until claude says stop
+  claude   ████████░░░░  65% left · resets 02:10 · week 80% left
   codex    ███████░░░░░  56% left · resets 01:40 · week 93% left
   gemini   ············ no usage report · runs until gemini says stop
 ▸ read 4 sources (claude sessions, markdown notes, TODO comments, GitHub issues) · 529 snippets → 60 ideas
@@ -133,7 +133,7 @@ Every agent installed on your `PATH` takes part. Each one runs headless, in the 
 
 | Agent | Runs as | Knows its budget from |
 | --- | --- | --- |
-| Claude Code | `claude -p`, edits accepted, `Bash` allowed with `git push`, `gh`, `npm publish` and `cargo publish` blocked (`sandbox = true` adds its sandbox) | its session logs: limit messages and reset time |
+| Claude Code | `claude -p`, edits accepted, `Bash` allowed with `git push`, `gh`, `npm publish` and `cargo publish` blocked (`sandbox = true` adds its sandbox) | `claude -p "/usage"`: 5-hour and weekly windows, used percent and reset time; its session logs: limit messages |
 | Codex | `codex exec --sandbox workspace-write`, network access on (`network = false` turns it off) | its session files: 5-hour and weekly windows, used percent and reset time |
 | Gemini CLI | `gemini --approval-mode yolo`, nothing blocked | its quota message; with `daily_requests` set, an estimate from the replies in its session files over the last 24 hours (it stores no quota itself) |
 | Antigravity CLI (`agy`) | `agy -p --mode accept-edits --sandbox`, `proceed-in-sandbox`, `git push`, `gh` and publishing denied | `agy usage --json`: 5-hour and weekly windows, remaining percent and reset time |
@@ -284,7 +284,7 @@ sandbox = true                  # claude only: Claude Code's sandbox, most files
 
 [agents.codex]
 reserve_percent = 20            # keep 20% for the morning (agents with usage; 0 = off)
-weekly_reserve_percent = 30     # also hold back at 30% of the week left (Codex and agy; 0 = off)
+weekly_reserve_percent = 30     # also hold back at 30% of the week left (Claude, Codex and agy; 0 = off)
 network = false                 # codex only: no network for its sandboxed shell commands (default: on)
 
 [handoff]                       # off unless asked for
@@ -381,11 +381,11 @@ Set `SLEEPYTOKEN_HOME=/some/folder` to move that whole folder instead, for examp
   picks.
 - **Nothing is lost when the budget runs out.** Every task folder is a git repository (or a worktree
   branch of yours), and sleepytoken commits a checkpoint after every agent run, every 15 minutes
-  during a long one, and as soon as Codex, Antigravity CLI or Gemini CLI (with `daily_requests`
-  set) reports `save_at_percent` left (1% by default). When an agent stops (its limit, an error,
-  your wake time), sleepytoken also writes where it stopped into `NOTES.md`, so the next agent, or
-  you, picks up from there. The morning report is rewritten after every save, so it is ready even if
-  the night ends early.
+  during a long one, and as soon as Claude Code, Codex, Antigravity CLI or Gemini CLI (with
+  `daily_requests` set) reports `save_at_percent` left (1% by default). When an agent stops (its
+  limit, an error, your wake time), sleepytoken also writes where it stopped into `NOTES.md`, so the
+  next agent, or you, picks up from there. The morning report is rewritten after every save, so it is
+  ready even if the night ends early.
 - **Subscriptions only.** sleepytoken never uses an API key of its own; it runs the agents with the
   logins you already have. When a provider says the limit is reached, that agent stops until its
   window resets.

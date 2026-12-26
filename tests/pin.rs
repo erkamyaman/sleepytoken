@@ -3,6 +3,7 @@ use std::process::Command;
 fn run(home: &std::path::Path, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
         .env("SLEEPYTOKEN_HOME", home)
+        .env("PATH", home)
         .env("NO_COLOR", "1")
         .args(args)
         .output()

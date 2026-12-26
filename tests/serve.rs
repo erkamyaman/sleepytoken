@@ -15,6 +15,7 @@ impl Page {
         let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
             .env("SLEEPYTOKEN_HOME", root)
             .env("HOME", root)
+            .env("PATH", root)
             .env("NO_COLOR", "1")
             .arg("--config")
             .arg(config)
