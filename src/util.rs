@@ -6,6 +6,12 @@ use std::time::{Duration, Instant, SystemTime};
 use chrono::{DateTime, Local};
 
 pub fn home() -> PathBuf {
+    // Windows has no variable that moves the home folder, so the tests in tests/ have one of
+    // their own. A release build does not read it.
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("SLEEPYTOKEN_TEST_HOME") {
+        return PathBuf::from(dir);
+    }
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
 }
 

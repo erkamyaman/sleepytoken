@@ -1,3 +1,5 @@
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -78,7 +80,7 @@ command = {steady}
 }
 
 fn sleepytoken(root: &Path, config: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_sleepytoken"));
+    let mut cmd = common::sleepytoken(root);
     cmd.env("SLEEPYTOKEN_HOME", root.join("state"))
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("NO_COLOR", "1")

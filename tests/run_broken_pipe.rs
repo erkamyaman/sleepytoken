@@ -1,7 +1,9 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::io::{BufRead, BufReader, Read};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `sleepytoken run | head -1` closes stdout after the first line. The night must
 /// go on and write its report; only the printing stops (issue #528).
@@ -21,7 +23,7 @@ fn run_keeps_going_when_stdout_closes_early() {
     // The stand-in agent waits for this file, so it cannot finish before stdout is closed.
     let gate = tmp.path().join("gate");
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(&home)
         .env("GATE", &gate)
         .env("SLEEPYTOKEN_HOME", &home)
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")
@@ -85,7 +87,7 @@ fn dry_run_exits_quietly_when_stdout_closes_early() {
     let (reader, writer) = std::io::pipe().unwrap();
     drop(reader);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(&home)
         .env("SLEEPYTOKEN_HOME", &home)
         .env("SLEEPYTOKEN_NO_NOTIFY", "1")
         .env("NO_COLOR", "1")

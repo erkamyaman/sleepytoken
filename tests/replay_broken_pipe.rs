@@ -1,5 +1,7 @@
+mod common;
+
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `sleepytoken replay | head` closes stdout after a few lines. The replay loop
 /// must stop quietly instead of panicking on the broken pipe (issue #15).
@@ -18,7 +20,7 @@ fn replay_does_not_panic_when_stdout_closes_early() {
         .collect();
     std::fs::write(night.join("events.jsonl"), events).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let mut child = common::sleepytoken(tmp.path())
         .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
         .env("NO_COLOR", "1")
         .args(["replay", "--seconds", "0"])

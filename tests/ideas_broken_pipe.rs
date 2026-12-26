@@ -1,6 +1,8 @@
+mod common;
+
 use std::fmt::Write as _;
 use std::io::Read;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 /// `sleepytoken ideas | head` closes stdout after the first lines. A list
 /// longer than the pipe buffer must stop quietly instead of panicking on the
@@ -47,7 +49,7 @@ fn ideas_does_not_panic_when_stdout_closes_early() {
         &["ideas", "--limit", "1000"][..],
         &["ideas", "--limit", "1000", "--json"][..],
     ] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+        let mut child = common::sleepytoken(&home)
             .env("SLEEPYTOKEN_HOME", &home)
             .env("NO_COLOR", "1")
             .args(args)

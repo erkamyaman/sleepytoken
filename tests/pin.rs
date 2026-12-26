@@ -1,7 +1,7 @@
-use std::process::Command;
+mod common;
 
 fn run(home: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    common::sleepytoken(home)
         .env("SLEEPYTOKEN_HOME", home)
         .env("PATH", home)
         .env("NO_COLOR", "1")
@@ -119,7 +119,7 @@ fn pin_continue_resolves_relative_task_folder() {
     std::fs::create_dir_all(&task).unwrap();
     std::fs::write(task.join("TASK.md"), task_md).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let out = common::sleepytoken(&home)
         .env("SLEEPYTOKEN_HOME", &home)
         .env("NO_COLOR", "1")
         .current_dir(&cwd)
@@ -158,7 +158,7 @@ fn pin_continue_rejects_newline_in_cwd_without_changing_queue() {
     let before = "- keep me\n- and me\n";
     std::fs::write(home.join("queue.md"), before).unwrap();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let out = common::sleepytoken(&home)
         .env("SLEEPYTOKEN_HOME", &home)
         .env("NO_COLOR", "1")
         .current_dir(&cwd)

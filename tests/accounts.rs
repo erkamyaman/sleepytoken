@@ -1,7 +1,7 @@
-use std::process::Command;
+mod common;
 
 fn run(root: &std::path::Path, config: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    common::sleepytoken(root)
         .env("SLEEPYTOKEN_HOME", root)
         .env("HOME", root)
         .env("USERPROFILE", root)

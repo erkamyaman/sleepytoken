@@ -1,7 +1,8 @@
 #![cfg(unix)]
 
+mod common;
+
 use std::os::unix::fs::PermissionsExt;
-use std::process::Command;
 
 // A custom agent whose command starts with `~/` is found under HOME, like `~` in the rest of
 // the config (#103).
@@ -20,7 +21,7 @@ fn custom_agent_under_home_is_installed() {
     )
     .unwrap();
 
-    let output = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
+    let output = common::sleepytoken(home)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join("xdg"))
         .env("SLEEPYTOKEN_HOME", home.join("state"))
