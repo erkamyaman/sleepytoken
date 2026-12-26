@@ -121,11 +121,17 @@ fn report_and_replay_accept_a_bare_night_name_from_the_out_folder() {
 #[test]
 fn a_missing_out_folder_reads_as_no_night_yet() {
     let tmp = tempfile::tempdir().unwrap();
+    // `out` is set in the config: a changed HOME does not move the home folder on Windows, so
+    // the default `~/sleepytoken` there is the real one.
+    let config = tmp.path().join("config.toml");
+    let missing = tmp.path().join("sleepytoken");
+    std::fs::write(&config, format!("out = '{}'\n", missing.display())).unwrap();
     for cmd in ["report", "replay"] {
         let out = Command::new(env!("CARGO_BIN_EXE_sleepytoken"))
             .env("SLEEPYTOKEN_HOME", tmp.path().join("state"))
-            .env("HOME", tmp.path())
             .env("NO_COLOR", "1")
+            .arg("--config")
+            .arg(&config)
             .arg(cmd)
             .output()
             .unwrap();
