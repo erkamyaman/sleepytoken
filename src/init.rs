@@ -392,11 +392,13 @@ fn format_show_with(
         ui::bold("out   "),
         util::tilde(&cfg.out_dir())
     ));
+    let max_tasks = cfg.max_tasks.unwrap_or(6);
     lines.push(format!(
         "  {} {} (first pick {}) · {}m/run · {}m retry · {}d window · save at {}%",
         ui::bold("budget"),
-        crate::report::count(cfg.max_tasks.unwrap_or(6), "task", "tasks"),
-        cfg.first_pick.unwrap_or(3),
+        crate::report::count(max_tasks, "task", "tasks"),
+        // The night never picks more than max_tasks at the start, whatever first_pick says.
+        cfg.first_pick.unwrap_or(3).min(max_tasks),
         cfg.run_minutes.unwrap_or(90),
         cfg.retry_minutes.unwrap_or(45),
         cfg.days(),
@@ -776,6 +778,10 @@ mod tests {
         );
         let one: Config = toml::from_str("first_pick = 1\n").unwrap();
         assert!(show(&one, None).is_ok());
+        // The default first_pick of 3 is cut to max_tasks, as the night does.
+        let two: Config = toml::from_str("max_tasks = 2\n").unwrap();
+        let text = show(&two, None).unwrap();
+        assert!(text.contains("2 tasks (first pick 2)"), "{text}");
 
         let zero: Config = toml::from_str("run_minutes = 0\n").unwrap();
         assert_eq!(
