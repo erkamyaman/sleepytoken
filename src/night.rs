@@ -437,6 +437,10 @@ pub fn run(cfg: &Config, opts: Options) -> Result<()> {
             );
         }
     }
+    // Said before --at waits, while someone is still there to fix it.
+    if let Some(problem) = sources::trackers::skip_problem(&cfg.sources.skip_issues) {
+        ui::step(&ui::amber(&problem));
+    }
     let mut awake: Option<Awake> = None;
     let now = Local::now();
     let sched = &opts.schedule;

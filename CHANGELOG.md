@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `sources.skip_issues = ["me/app#12"]` keeps those GitHub issues out of the ideas, so one that is done or not for the night is not picked again. An entry can also be the issue's URL; one that is neither is named by `sleepytoken config` and `run`.
+- GitHub issues: each search reads up to 1000 issues, the most `gh search` gives, and waits up to 60 seconds; a search that fails, times out or comes back full is reported by `ideas` and `run`. Before, only the first 40 assigned and 40 authored issues were read, and a failed search looked like having none.
+- On Windows, a `gh` installed as `gh.cmd` or `gh.bat` is run. Before, it was found but not started, so no GitHub issues were read.
 - Claude Code shows its usage like Codex and Antigravity CLI do: `status`, the page and the night read the 5-hour and weekly percent left and the reset times from `claude -p "/usage"`, which sends no prompt to a model, and reuse an answer for 5 minutes. `reserve_percent`, `weekly_reserve_percent`, `--reserve` and `save_at_percent` now work for Claude too, also during a run, and `init` offers it a reserve. An older Claude Code, or one signed in with an API key, runs until its limit message as before. Before, `status` always said `no usage report · runs until claude says stop` (#658).
 - A Claude limit no longer counts once Claude has replied in another session more than 10 minutes after it, for example after switching to another account. Before, `status` and the night kept Claude blocked until the old limit's reset, up to days for a weekly one.
 - Text pasted into a Claude Code prompt stays out of the idea, as other tagged blocks do, so the idea is what you typed around it: `fix the crash on startup`, not `<pasted_content id="f75a"> the error log…`. Claude Code closes a paste with its id, `</pasted_content id="f75a">`, and only a bare closing tag like `</pasted_content>` was looked for, so the whole paste was kept.

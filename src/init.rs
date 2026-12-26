@@ -523,6 +523,9 @@ fn format_show_with(
             source_parts.join(" · ")
         ));
     }
+    if let Some(problem) = crate::sources::trackers::skip_problem(&cfg.sources.skip_issues) {
+        lines.push(format!("  {} {}", ui::bold("source"), ui::amber(&problem)));
+    }
     if !cfg.agents.is_empty() {
         lines.push(String::new());
         for (name, over) in &cfg.agents {

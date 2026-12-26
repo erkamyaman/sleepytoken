@@ -52,6 +52,8 @@ pub struct Sources {
     pub markdown: Vec<String>,
     pub org: Vec<String>,
     pub exclude: Vec<String>,
+    /// GitHub issues never to pick, as `owner/repo#12` or the issue's URL.
+    pub skip_issues: Vec<String>,
     pub repos: Vec<String>,
 }
 
