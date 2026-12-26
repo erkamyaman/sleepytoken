@@ -1267,8 +1267,8 @@ not json
         .unwrap();
         std::fs::write(b_dir.join("projects/p/s.jsonl"), "{\"type\":\"user\"}\n").unwrap();
         let cfg: crate::config::Config = toml::from_str(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{}'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{}'\n",
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{}'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{}'''\n",
             a_dir.display(),
             b_dir.display()
         ))

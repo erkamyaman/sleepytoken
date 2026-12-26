@@ -1467,7 +1467,7 @@ limit_patterns = ["", "out of tokens"]
         let tmp = tempfile::tempdir().unwrap();
         let cfg: Config = toml::from_str(&format!(
             "picker = \"work\"\n[sources]\nskip = [\"work\"]\n\
-             [agents.work]\nlike = \"claude\"\nconfig_dir = '{}'\nenabled = false\n",
+             [agents.work]\nlike = \"claude\"\nconfig_dir = '''{}'''\nenabled = false\n",
             tmp.path().display()
         ))
         .unwrap();

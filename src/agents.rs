@@ -1250,8 +1250,8 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().display();
         let found = problem(&cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{dir}'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{dir}'\nnetwork = false\n"
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{dir}'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{dir}'''\nnetwork = false\n"
         )));
         if found.lines().count() != 1 || !found.contains("folder a uses too") {
             wrong.push(found);
@@ -1403,8 +1403,9 @@ command = ["/bin/echo"]
         toml::from_str(text).unwrap()
     }
 
-    /// A config with `entries` under `[agents.<name>]`, with folders written as literal TOML
-    /// strings so Windows paths keep their backslashes.
+    /// A config with `entries` under `[agents.<name>]`. Folders are written as multi-line literal
+    /// TOML strings, `'''...'''`, so Windows paths keep their backslashes and a temp folder with an
+    /// apostrophe in it, like `C:\Users\O'Neil\AppData\Local\Temp`, still parses.
     fn account(name: &str, body: &str) -> Config {
         cfg_from(&format!("[agents.{name}]\n{body}\n"))
     }
@@ -1424,10 +1425,11 @@ command = ["/bin/echo"]
     #[test]
     fn a_like_agent_keeps_the_builtin_command_limits_and_usage_reader() {
         let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("claude-work");
+        // An apostrophe in the folder, whatever the temp folder is called.
+        let dir = tmp.path().join("claude's work");
         let cfg = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{}'", dir.display()),
+            &format!("like = \"claude\"\nconfig_dir = '''{}'''", dir.display()),
         );
         assert_eq!(problem(&cfg), "");
         let all = all(&cfg);
@@ -1458,7 +1460,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "codex-b",
             &format!(
-                "like = \"codex\"\nconfig_dir = '{dir}'\nreserve_percent = 30\nweekly_reserve_percent = 15"
+                "like = \"codex\"\nconfig_dir = '''{dir}'''\nreserve_percent = 30\nweekly_reserve_percent = 15"
             ),
         );
         let all = all(&cfg);
@@ -1479,7 +1481,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "claude-work",
             &format!(
-                "like = \"claude\"\nconfig_dir = '{}'\nlimit_patterns = [\"out of juice\"]",
+                "like = \"claude\"\nconfig_dir = '''{}'''\nlimit_patterns = [\"out of juice\"]",
                 tmp.path().display()
             ),
         );
@@ -1513,7 +1515,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "claude-work",
             &format!(
-                "like = \"claude\"\nconfig_dir = '{}'\ncommand = [\"claude\", \"-p\", \"{{prompt}}\"]",
+                "like = \"claude\"\nconfig_dir = '''{}'''\ncommand = [\"claude\", \"-p\", \"{{prompt}}\"]",
                 tmp.path().display()
             ),
         );
@@ -1530,7 +1532,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "claude-work",
             &format!(
-                "like = \"claude\"\nconfig_dir = '{}'\ncommand = []",
+                "like = \"claude\"\nconfig_dir = '''{}'''\ncommand = []",
                 tmp.path().display()
             ),
         );
@@ -1548,7 +1550,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "claude-work",
             &format!(
-                "like = \"claude\"\nconfig_dir = '{}'\nsessions = [\"/elsewhere\"]",
+                "like = \"claude\"\nconfig_dir = '''{}'''\nsessions = [\"/elsewhere\"]",
                 tmp.path().display()
             ),
         );
@@ -1556,7 +1558,7 @@ command = ["/bin/echo"]
         let cfg = account(
             "claude-work",
             &format!(
-                "like = \"claude\"\nconfig_dir = '{}'\nsessions = []",
+                "like = \"claude\"\nconfig_dir = '''{}'''\nsessions = []",
                 tmp.path().display()
             ),
         );
@@ -1568,7 +1570,10 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let cfg = account(
             "work",
-            &format!("like = \"clod\"\nconfig_dir = '{}'", tmp.path().display()),
+            &format!(
+                "like = \"clod\"\nconfig_dir = '''{}'''",
+                tmp.path().display()
+            ),
         );
         let msg = problem(&cfg);
         assert!(
@@ -1584,7 +1589,10 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let cfg = account(
             "gemini-b",
-            &format!("like = \"gemini\"\nconfig_dir = '{}'", tmp.path().display()),
+            &format!(
+                "like = \"gemini\"\nconfig_dir = '''{}'''",
+                tmp.path().display()
+            ),
         );
         let msg = problem(&cfg);
         assert!(
@@ -1630,7 +1638,7 @@ command = ["/bin/echo"]
     fn a_builtin_agent_can_move_its_own_home() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_string_lossy().into_owned();
-        let cfg = account("claude", &format!("config_dir = '{dir}'"));
+        let cfg = account("claude", &format!("config_dir = '''{dir}'''"));
         assert_eq!(problem(&cfg), "");
         let all = all(&cfg);
         let claude = find(&all, "claude");
@@ -1644,8 +1652,8 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().to_string_lossy().into_owned();
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{dir}'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{dir}/'\n"
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{dir}'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{dir}/'''\n"
         ));
         let msg = problem(&cfg);
         assert!(
@@ -1655,8 +1663,8 @@ command = ["/bin/echo"]
         assert!(cfg.check_agents().is_err());
         // Different agents may share a folder name: their files do not mix.
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{dir}'\n\
-             [agents.b]\nlike = \"codex\"\nconfig_dir = '{dir}'\n"
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{dir}'''\n\
+             [agents.b]\nlike = \"codex\"\nconfig_dir = '''{dir}'''\n"
         ));
         assert_eq!(problem(&cfg), "");
     }
@@ -1676,7 +1684,7 @@ command = ["/bin/echo"]
         let dir = tmp.path().to_string_lossy().into_owned();
         let cfg = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{dir}'"),
+            &format!("like = \"claude\"\nconfig_dir = '''{dir}'''"),
         );
         assert!(account_problems(&cfg, env).is_empty());
         let moved = |key: &str| (key == "CLAUDE_CONFIG_DIR").then(|| format!("{dir}/"));
@@ -1694,7 +1702,10 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let cfg = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{}'", tmp.path().display()),
+            &format!(
+                "like = \"claude\"\nconfig_dir = '''{}'''",
+                tmp.path().display()
+            ),
         );
         let all = all(&cfg);
         let picker = find(&all, "claude-work").picking();
@@ -1709,14 +1720,17 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let there = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{}'", tmp.path().display()),
+            &format!(
+                "like = \"claude\"\nconfig_dir = '''{}'''",
+                tmp.path().display()
+            ),
         );
         let over = &there.agents["claude-work"];
         assert_eq!(missing_config_dir("claude-work", over), None);
         let gone = tmp.path().join("nope");
         let cfg = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{}'", gone.display()),
+            &format!("like = \"claude\"\nconfig_dir = '''{}'''", gone.display()),
         );
         let over = &cfg.agents["claude-work"];
         assert_eq!(
@@ -1762,8 +1776,8 @@ command = ["/bin/echo"]
         std::fs::create_dir(tmp.path().join("sub")).unwrap();
         for other in spellings {
             let cfg = cfg_from(&format!(
-                "[agents.a]\nlike = \"claude\"\nconfig_dir = '{dir}'\n\
-                 [agents.b]\nlike = \"claude\"\nconfig_dir = '{other}'\n"
+                "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{dir}'''\n\
+                 [agents.b]\nlike = \"claude\"\nconfig_dir = '''{other}'''\n"
             ));
             assert!(problem(&cfg).contains("folder a uses too"), "{other}");
         }
@@ -1778,8 +1792,8 @@ command = ["/bin/echo"]
         let link = tmp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{}'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{}'\n",
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{}'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{}'''\n",
             real.display(),
             link.display()
         ));
@@ -1792,8 +1806,8 @@ command = ["/bin/echo"]
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().to_string_lossy().into_owned();
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{base}/x\\y'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{base}/x/y'\n"
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{base}/x\\y'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{base}/x/y'''\n"
         ));
         assert_eq!(problem(&cfg), "");
     }
@@ -1804,8 +1818,8 @@ command = ["/bin/echo"]
         let dir = tmp.path().to_string_lossy().into_owned();
         let sep = std::path::MAIN_SEPARATOR;
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{dir}{sep}new'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{dir}{sep}x{sep}..{sep}new'\n"
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{dir}{sep}new'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{dir}{sep}x{sep}..{sep}new'''\n"
         ));
         assert!(problem(&cfg).contains("folder a uses too"));
     }
@@ -1819,15 +1833,15 @@ command = ["/bin/echo"]
         let link = tmp.path().join("alias");
         std::os::unix::fs::symlink(&real, &link).unwrap();
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{}/new'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{}/new'\n",
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{}/new'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{}/new'''\n",
             real.display(),
             link.display()
         ));
         assert!(problem(&cfg).contains("folder a uses too"));
         let cfg = cfg_from(&format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{}/one'\n\
-             [agents.b]\nlike = \"claude\"\nconfig_dir = '{}/two'\n",
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{}/one'''\n\
+             [agents.b]\nlike = \"claude\"\nconfig_dir = '''{}/two'''\n",
             real.display(),
             link.display()
         ));
@@ -1841,7 +1855,7 @@ command = ["/bin/echo"]
         std::fs::write(&file, "x").unwrap();
         let cfg = account(
             "claude-work",
-            &format!("like = \"claude\"\nconfig_dir = '{}'", file.display()),
+            &format!("like = \"claude\"\nconfig_dir = '''{}'''", file.display()),
         );
         assert!(
             problem(&cfg).contains("is a file, not a folder"),
@@ -1866,7 +1880,7 @@ command = ["/bin/echo"]
             let dir = format!("{base}/{name}");
             let cfg = account(
                 "claude-work",
-                &format!("like = \"claude\"\nconfig_dir = '{dir}'"),
+                &format!("like = \"claude\"\nconfig_dir = '''{dir}'''"),
             );
             let all = all(&cfg);
             let work = find(&all, "claude-work");

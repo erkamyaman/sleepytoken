@@ -24,16 +24,16 @@ fn a_bad_account_is_named_in_config_and_stops_run() {
     let dir = root.path().join("work");
     let cases = [
         (
-            format!("like = \"clod\"\nconfig_dir = '{}'", dir.display()),
+            format!("like = \"clod\"\nconfig_dir = '''{}'''", dir.display()),
             "[agents.work] like = \"clod\" is not a built-in agent",
         ),
         (
-            format!("like = \"gemini\"\nconfig_dir = '{}'", dir.display()),
+            format!("like = \"gemini\"\nconfig_dir = '''{}'''", dir.display()),
             "no home folder variable for gemini",
         ),
         (
             format!(
-                "like = \"claude\"\nconfig_dir = '{}'\ncommand = [\"claude\", \"-p\", \"{{prompt}}\"]",
+                "like = \"claude\"\nconfig_dir = '''{}'''\ncommand = [\"claude\", \"-p\", \"{{prompt}}\"]",
                 dir.display()
             ),
             "command cannot be used with like",
@@ -59,7 +59,7 @@ fn config_shows_an_account_and_a_folder_that_is_missing() {
     std::fs::write(
         &config,
         format!(
-            "[agents.claude-work]\nlike = \"claude\"\nconfig_dir = '{}'\n",
+            "[agents.claude-work]\nlike = \"claude\"\nconfig_dir = '''{}'''\n",
             dir.display()
         ),
     )
@@ -107,7 +107,7 @@ fn status_lists_an_account_on_a_shared_folder_only_as_a_problem() {
     std::fs::write(
         &config,
         format!(
-            "[agents.a]\nlike = \"claude\"\nconfig_dir = '{d}'\n[agents.b]\nlike = \"claude\"\nconfig_dir = '{d}'\n",
+            "[agents.a]\nlike = \"claude\"\nconfig_dir = '''{d}'''\n[agents.b]\nlike = \"claude\"\nconfig_dir = '''{d}'''\n",
             d = dir.display()
         ),
     )
