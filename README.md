@@ -163,7 +163,7 @@ reserve.
 | Bear and Apple Notes | the same lines, from notes changed in the last four months |
 | Apple Reminders | open reminders from every list (title and notes), skipping reminders that were due in the past week |
 | Your repositories | `TODO:` and `FIXME:` comments in repositories you committed to recently, and aider's chat history |
-| GitHub | open issues assigned to you or opened by you (`gh`) |
+| GitHub | open issues assigned to you or opened by you (`gh`), up to 1000 of each; a search that fails or comes back full is reported |
 | Notion, Linear, Jira | recent pages and your open issues, when `NOTION_TOKEN`, `LINEAR_API_KEY` or `JIRA_URL` + `JIRA_EMAIL` + `JIRA_API_TOKEN` are set |
 
 By default, Markdown discovery also checks Obsidian's local vault registry for vaults outside the
