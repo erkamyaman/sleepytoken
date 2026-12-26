@@ -361,11 +361,12 @@ pub(crate) fn tag_repo(repo: Option<PathBuf>, text: String) -> Result<String> {
     if !dir.join(".git").exists() {
         bail!("{} is not a git repository", dir.display());
     }
-    let folder = dir.to_str().context("repository path is not valid UTF-8")?;
+    // Tab completion adds a trailing separator: the same repository must pin once.
+    let folder = trim_folder(dir.to_str().context("repository path is not valid UTF-8")?);
     if folder.contains(['\n', '\r', ']']) {
         bail!("repository path contains a line break or `]`");
     }
-    Ok(tasks::with_repo(folder, &text))
+    Ok(tasks::with_repo(&folder, &text))
 }
 
 fn real_main(cli: Cli) -> Result<()> {
@@ -1027,6 +1028,12 @@ mod tests {
         assert_eq!(
             tagged,
             format!("[repo {}] fix the login loop", dir.display())
+        );
+        // Tab completion's trailing separator names the same repository.
+        let completed = PathBuf::from(format!("{}{}", dir.display(), std::path::MAIN_SEPARATOR));
+        assert_eq!(
+            tag_repo(Some(completed), "fix the login loop".into()).unwrap(),
+            tagged
         );
         assert!(tag_repo(Some(dir.clone()), "continue ~/night/task".into()).is_err());
         let plain = tempfile::tempdir().unwrap();
