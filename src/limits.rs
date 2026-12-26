@@ -808,6 +808,18 @@ mod tests {
                 night,
                 Some(zoned(Istanbul, 2026, 12, 9, 0, 30)),
             ),
+            // A weekly reset on another day carries its date, with a comma and no year.
+            (
+                "You've hit your weekly limit · resets Dec 11, 12am (Europe/Istanbul)",
+                afternoon,
+                Some(zoned(Istanbul, 2026, 12, 11, 0, 0)),
+            ),
+            // Some messages go on after the zone: `· out of usage credits`.
+            (
+                "You've hit your 5-hour limit · resets 7pm (Europe/Istanbul) · out of usage credits",
+                afternoon,
+                Some(zoned(Istanbul, 2026, 12, 8, 19, 0)),
+            ),
             (
                 "You've hit your monthly spend limit · raise it at claude.ai/settings/usage?from=cc_cli_limit_message",
                 afternoon,
