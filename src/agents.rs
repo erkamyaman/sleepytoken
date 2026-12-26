@@ -103,7 +103,8 @@ const BUILTINS: &[Builtin] = &[
             "--skip-git-repo-check",
             "{prompt}",
         ],
-        limits: &[r"(?i)you've hit your usage limit"],
+        // Codex prints a typographic apostrophe: `You’ve hit your usage limit.`
+        limits: &[r"(?i)you['’]ve hit your usage limit"],
         sessions: &[("~/.codex/sessions", &["jsonl", "zst"], None)],
         usage: UsageKind::Codex,
     },

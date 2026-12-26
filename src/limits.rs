@@ -753,6 +753,35 @@ mod tests {
     }
 
     #[test]
+    fn codex_limit_messages_as_codex_prints_them() {
+        // Copied from `error` events in real Codex rollouts, with the typographic apostrophe
+        // and both reset forms: a clock for today, a date for another day.
+        let today = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 11:03 AM.";
+        let later = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 21st, 2026 1:39 AM.";
+        let agents = crate::agents::all(&crate::config::Config::default());
+        let codex = agents.iter().find(|a| a.name == "codex").unwrap();
+        let own: Vec<Regex> = codex
+            .limit_patterns
+            .iter()
+            .map(|p| Regex::new(p).unwrap())
+            .collect();
+        for text in [today, later] {
+            assert!(
+                Matcher::new(&codex.limit_patterns).hit(text, ExitStatus::Failed, 200),
+                "{text}"
+            );
+            // Codex's own pattern knows the message too, not only the common ones.
+            assert!(own.iter().any(|re| re.is_match(text)), "{text}");
+        }
+        assert_eq!(parse_reset(today, at(9, 0)), Some(at(11, 3)));
+        let now = Local.with_ymd_and_hms(2026, 12, 20, 22, 0, 0).unwrap();
+        assert_eq!(
+            parse_reset(later, now),
+            Some(Local.with_ymd_and_hms(2026, 12, 21, 1, 39, 0).unwrap())
+        );
+    }
+
+    #[test]
     fn claude_code_limit_messages() {
         use chrono_tz::Europe::Istanbul;
 
