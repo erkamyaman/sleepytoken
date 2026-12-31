@@ -68,10 +68,22 @@ fn event_now(kind: &str, agent: &str, task: &str, msg: &str) -> Event {
 }
 
 pub fn read(path: &Path) -> Vec<Event> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    bytes
+        .split(|&b| b == b'\n')
+        .enumerate()
+        .filter_map(|(i, raw)| {
+            let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+            let line = std::str::from_utf8(raw).ok()?;
+            let line = if i == 0 {
+                line.strip_prefix('\u{feff}').unwrap_or(line)
+            } else {
+                line
+            };
+            serde_json::from_str(line).ok()
+        })
         .collect()
 }
 
@@ -199,5 +211,23 @@ mod tests {
         let line = closing("empty", "nothing to work on tonight.");
         assert!(!line.contains("good morning"), "{line}");
         assert!(line.contains("☾ nothing to work on tonight."), "{line}");
+    }
+
+    #[test]
+    fn invalid_utf8_or_bom_does_not_drop_valid_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("events.jsonl");
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"\xef\xbb\xbf");
+        raw.extend_from_slice(br#"{"t":"2026-12-08T23:00:00+00:00","kind":"start","msg":"hi"}"#);
+        raw.extend_from_slice(b"\r\n");
+        raw.extend_from_slice(b"\xff\xfe bad utf8 line\n");
+        raw.extend_from_slice(br#"{"t":"2026-12-08T23:05:00+00:00","kind":"end","msg":"bye"}"#);
+        raw.push(b'\n');
+        std::fs::write(&path, raw).unwrap();
+        let got = read(&path);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].kind, "start");
+        assert_eq!(got[1].kind, "end");
     }
 }

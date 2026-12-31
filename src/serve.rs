@@ -136,14 +136,20 @@ pub fn run(cfg: Config, port: u16, open: bool) -> Result<()> {
                     let _ = serve_connection(stream, &page, true);
                     continue;
                 }
+                struct LiveGuard(Arc<AtomicUsize>);
+                impl Drop for LiveGuard {
+                    fn drop(&mut self) {
+                        self.0.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
                 live.fetch_add(1, Ordering::Relaxed);
                 let page = Arc::clone(&page);
-                let live = Arc::clone(&live);
+                let guard = LiveGuard(Arc::clone(&live));
                 // A thread per connection, joined by nobody: a client that sends nothing for
                 // its read timeout must not hold up the page's own polls.
                 std::thread::spawn(move || {
+                    let _guard = guard;
                     let _ = serve_connection(stream, &page, false);
-                    live.fetch_sub(1, Ordering::Relaxed);
                 });
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
@@ -228,6 +234,12 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Incoming> {
     let mut chunk = [0u8; 4096];
     let head_end = loop {
         if let Some(end) = find_head_end(&buf) {
+            if end > MAX_HEAD {
+                return Ok(Incoming::Answer(Response::error(
+                    431,
+                    "the request head is too large",
+                )));
+            }
             break end;
         }
         if buf.len() > MAX_HEAD {
@@ -276,7 +288,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Incoming> {
     }
     let mut host = String::new();
     let mut content_type = String::new();
-    let mut length = 0usize;
+    let mut length: Option<usize> = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             continue;
@@ -285,13 +297,23 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Incoming> {
         match name.trim().to_ascii_lowercase().as_str() {
             "host" if host.is_empty() => host = value.to_string(),
             "content-type" if content_type.is_empty() => content_type = value.to_string(),
-            "content-length" if length == 0 => match value.parse::<usize>() {
-                Ok(n) if n <= MAX_BODY => length = n,
-                Ok(_) => {
+            "content-length" => match value.parse::<usize>() {
+                Ok(n) if n > MAX_BODY => {
                     return Ok(Incoming::Answer(Response::error(
                         413,
                         "the body is too large",
                     )));
+                }
+                Ok(n) => {
+                    if let Some(prev) = length
+                        && prev != n
+                    {
+                        return Ok(Incoming::Answer(Response::error(
+                            400,
+                            "conflicting Content-Length headers",
+                        )));
+                    }
+                    length = Some(n);
                 }
                 Err(_) => {
                     return Ok(Incoming::Answer(Response::error(
@@ -303,6 +325,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<Incoming> {
             _ => {}
         }
     }
+    let length = length.unwrap_or(0);
     let mut body = buf[head_end + 4..].to_vec();
     while body.len() < length {
         match stream.read(&mut chunk) {
@@ -369,7 +392,7 @@ fn host_answers(host: &str, port: u16) -> bool {
     {
         return false;
     }
-    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+    matches!(name, "127.0.0.1" | "[::1]") || name.eq_ignore_ascii_case("localhost")
 }
 
 fn status(page: &Page) -> Response {
@@ -738,7 +761,10 @@ async function loadIdeas() {
   const data = await getJSON('/api/ideas?limit=25');
   const list = document.getElementById('ideas');
   if (data.error) {
-    list.innerHTML = '<li class="empty">Could not read your sources: ' + esc(data.error) + '</li>';
+    list.textContent = '';
+    const row = document.createElement('li'); row.className = 'empty';
+    row.textContent = 'Could not read your sources: ' + data.error;
+    list.append(row);
     return;
   }
   list.textContent = '';
@@ -985,5 +1011,37 @@ mod tests {
             query_value("night=~/sleepy%20nights", "night").as_deref(),
             Some("~/sleepy nights")
         );
+    }
+
+    #[test]
+    fn host_accepts_case_insensitive_localhost() {
+        assert!(host_answers("LOCALHOST:7317", DEFAULT_PORT));
+        assert!(host_answers("Localhost", DEFAULT_PORT));
+        assert!(!host_answers("LOCALHOST.evil:7317", DEFAULT_PORT));
+    }
+
+    #[test]
+    fn conflicting_content_length_and_oversized_head_are_rejected() {
+        let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let send = |raw: Vec<u8>| -> u16 {
+            let mut client = TcpStream::connect(addr).unwrap();
+            client.write_all(&raw).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            match read_request(&mut server).unwrap() {
+                Incoming::Answer(resp) => resp.status,
+                _ => 200,
+            }
+        };
+
+        assert_eq!(
+            send(b"POST /api/pin HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\nhello".to_vec()),
+            400
+        );
+        let mut huge = b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Pad: ".to_vec();
+        huge.resize(MAX_HEAD + 100, b'a');
+        huge.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(send(huge), 431);
     }
 }

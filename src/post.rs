@@ -5,6 +5,7 @@
 //! anything secret-shaped hidden, and posts exactly that text only when the user adds `--yes`,
 //! outside any run.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -121,21 +122,20 @@ pub fn publish(url: &str, body: &str) -> Result<String> {
             gh_install()
         );
     };
-    let path = std::env::temp_dir().join(format!(
-        "sleepytoken-comment-{}-{}.md",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    std::fs::write(&path, body).with_context(|| format!("writing {}", path.display()))?;
+    let mut tmp = tempfile::Builder::new()
+        .prefix("sleepytoken-comment-")
+        .suffix(".md")
+        .tempfile()
+        .context("creating temporary comment file")?;
+    tmp.write_all(body.as_bytes())
+        .with_context(|| format!("writing {}", tmp.path().display()))?;
+    let path = tmp.into_temp_path();
     let output = Command::new(gh)
         .args(["issue", "comment", url, "--body-file"])
         .arg(&path)
         .stdin(Stdio::null())
         .output();
-    let _ = std::fs::remove_file(&path);
+    let _ = path.close();
     let output = output.context("running gh")?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
