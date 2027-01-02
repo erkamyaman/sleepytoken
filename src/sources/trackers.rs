@@ -126,6 +126,16 @@ fn github_host() -> String {
         .unwrap_or_else(|| "github.com".into())
 }
 
+/// The parts of a URL path before and after its last `/issues/` or `/pull/`, in any case.
+fn split_issue_path(path: &str) -> Option<(&str, &str)> {
+    // Lowercasing ASCII keeps every byte offset, so `at` also fits `path`.
+    let lower = path.to_ascii_lowercase();
+    ["/issues/", "/pull/"].into_iter().find_map(|kind| {
+        let at = lower.rfind(kind)?;
+        Some((&path[..at], &path[at + kind.len()..]))
+    })
+}
+
 /// The repository and number of a `skip_issues` entry, written `owner/repo#12` or as the
 /// issue's URL.
 fn target_on<'a>(entry: &'a str, active_host: &str) -> Option<(&'a str, u64)> {
@@ -145,8 +155,7 @@ fn target_on<'a>(entry: &'a str, active_host: &str) -> Option<(&'a str, u64)> {
             }
             // A link copied from the browser may point at one comment, or at a pull.
             let path = path.split(['#', '?']).next()?.trim_end_matches('/');
-            path.rsplit_once("/issues/")
-                .or_else(|| path.rsplit_once("/pull/"))?
+            split_issue_path(path)?
         }
         None => {
             let (host, path) = entry.split_once('/').unwrap_or(("", ""));
@@ -158,8 +167,7 @@ fn target_on<'a>(entry: &'a str, active_host: &str) -> Option<(&'a str, u64)> {
                     return None;
                 }
                 let path = path.split(['#', '?']).next()?.trim_end_matches('/');
-                path.rsplit_once("/issues/")
-                    .or_else(|| path.rsplit_once("/pull/"))?
+                split_issue_path(path)?
             } else {
                 entry.split_once('#')?
             }
@@ -857,6 +865,10 @@ mod tests {
             "https://www.github.com/me/app/pull/12#discussion_r1",
             "github.com/me/app/issues/12",
             "www.github.com/me/app/pull/12",
+            "https://github.com/me/app/Issues/12",
+            "https://github.com/me/app/PULL/12#discussion_r1",
+            "github.com/me/app/ISSUES/12/",
+            "www.github.com/me/app/Pull/12?x=1",
         ] {
             let skip = [entry.to_string()];
             assert!(skipped(
@@ -928,6 +940,8 @@ mod tests {
             "me/..#12",
             "https://github.com/me/app",
             "https://gitlab.com/me/app/issues/12",
+            "https://github.com/me/app/Discussions/12",
+            "https://github.com/me/app/PULL/12/files",
         ] {
             let problem = skip_problem(&[bad.to_string(), "me/app#1".to_string()]);
             let problem = problem.unwrap_or_else(|| panic!("{bad:?} was not reported"));
