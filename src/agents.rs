@@ -297,18 +297,21 @@ pub fn usage_kind(name: &str) -> UsageKind {
 
 /// Claude Code keeps its files in `$CLAUDE_CONFIG_DIR` and Codex in `$CODEX_HOME` when those
 /// are set, instead of `~/.claude` and `~/.codex`, and goose and OpenCode keep theirs in
-/// `$XDG_DATA_HOME` instead of `~/.local/share`: a session folder follows them.
+/// `$XDG_DATA_HOME` instead of `~/.local/share`: a session folder follows them. Gemini CLI takes
+/// `$GEMINI_CLI_HOME` as the home folder and keeps its sessions in `.gemini/tmp` under it.
 pub(crate) fn moved_home(dir: &str, env: impl Fn(&str) -> Option<String>) -> String {
-    for (home, key) in [
-        ("~/.claude", "CLAUDE_CONFIG_DIR"),
-        ("~/.codex", "CODEX_HOME"),
-        ("~/.local/share", "XDG_DATA_HOME"),
+    for (home, key, under) in [
+        ("~/.claude", "CLAUDE_CONFIG_DIR", ""),
+        ("~/.codex", "CODEX_HOME", ""),
+        ("~/.local/share", "XDG_DATA_HOME", ""),
+        // Only Gemini CLI's own folder: Antigravity CLI is another program under `~/.gemini`.
+        ("~/.gemini/tmp", "GEMINI_CLI_HOME", "/.gemini/tmp"),
     ] {
         if let Some(rest) = dir.strip_prefix(home)
             && (rest.is_empty() || rest.starts_with('/'))
             && let Some(moved) = env(key).filter(|v| !v.trim().is_empty())
         {
-            return format!("{}{rest}", trim_separators(&moved));
+            return format!("{}{under}{rest}", trim_separators(&moved));
         }
     }
     dir.to_string()
@@ -1444,6 +1447,7 @@ command = ["/bin/echo"]
         );
         // Other agents, and a name that only starts the same, stay where they were.
         assert_eq!(moved_home("~/.gemini/tmp", env), "~/.gemini/tmp");
+        assert_eq!(moved_home("~/.qwen/tmp", env), "~/.qwen/tmp");
         assert_eq!(moved_home("~/.codexes/x", env), "~/.codexes/x");
         assert_eq!(moved_home("~/.local/sharex/x", env), "~/.local/sharex/x");
         // Unset or empty, the usual folders.
@@ -2050,6 +2054,29 @@ stop = "go"
         assert_eq!(
             same_folder_key(&real.to_string_lossy()),
             same_folder_key(&via_dotdot.to_string_lossy())
+        );
+    }
+
+    #[test]
+    fn gemini_sessions_follow_gemini_cli_home() {
+        // Gemini CLI takes `GEMINI_CLI_HOME` as the home folder, so its sessions are in
+        // `.gemini/tmp` under it, not in `tmp` right under it.
+        let env = |key: &str| (key == "GEMINI_CLI_HOME").then(|| "/work/gemini-home/".to_string());
+        assert_eq!(
+            moved_home("~/.gemini/tmp", env),
+            "/work/gemini-home/.gemini/tmp"
+        );
+        // Antigravity CLI keeps its transcripts under `~/.gemini` too, but it is not Gemini CLI.
+        assert_eq!(
+            moved_home("~/.gemini/antigravity-cli/brain", env),
+            "~/.gemini/antigravity-cli/brain"
+        );
+        assert_eq!(moved_home("~/.gemini/tmpx", env), "~/.gemini/tmpx");
+        // Unset or empty, the usual folder.
+        assert_eq!(moved_home("~/.gemini/tmp", |_| None), "~/.gemini/tmp");
+        assert_eq!(
+            moved_home("~/.gemini/tmp", |_| Some(" ".into())),
+            "~/.gemini/tmp"
         );
     }
 
