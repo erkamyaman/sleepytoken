@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Gemini CLI sessions are read from `$GEMINI_CLI_HOME/.gemini/tmp` when `GEMINI_CLI_HOME` is set, as Gemini CLI takes that variable as its home folder and keeps its files there. Before, only `~/.gemini/tmp` was read, so with the variable set no Gemini session was mined for ideas and the `daily_requests` estimate counted no replies, showing the whole day's requests as left. Antigravity CLI's folders under `~/.gemini` stay where they were.
 - `sleepytoken post` reads `GitHub.com` and `HTTPS://WWW.GITHUB.COM` as an issue URL, the same host with different case. Before, only lowercase `github.com` was a target.
 - `sleepytoken post` takes `/Issues/` and `/PULL/` in an issue URL, as GitHub's path does in any case. Before, only lowercase `issues` and `pull` were a target.
 - `sources.skip_issues` takes an issue URL with no scheme, like `github.com/me/app/issues/12`, as the browser sometimes copies it. Before, that entry was named as ignored and the issue still came up.

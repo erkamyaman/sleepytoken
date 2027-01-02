@@ -17,6 +17,7 @@ pub fn sleepytoken(home: &Path) -> Command {
         "SLEEPYTOKEN_HOME",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
+        "GEMINI_CLI_HOME",
         "XDG_CONFIG_HOME",
         "XDG_DATA_HOME",
         "JIRA_API_TOKEN",
