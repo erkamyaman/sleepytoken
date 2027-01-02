@@ -159,8 +159,8 @@ Aider takes part only with a model or an API key: a key like `OPENAI_API_KEY`, `
 `~/.aider.conf.yml`, or `--model` in its `command`. With none of them it would open a browser to log
 in and wait there on every run, so the night leaves it out, and `sleepytoken status` says what to set.
 A model or key that only a repository's own `.aider.conf.yml` or `.env` sets is not seen.
-Aider edits files but runs no commands at night: its `--yes-always` answers no to the shell commands
-the model suggests, so it cannot build or test what it wrote.
+Aider edits files but does not run the shell commands the model suggests: `--yes-always` answers no to
+those. To have it test what it wrote, set `test-cmd` and `auto-test` in your `~/.aider.conf.yml`.
 
 ### Where the ideas come from
 
