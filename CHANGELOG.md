@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A night run by aider no longer installs anything, opens browser tabs or downloads the links in a task. `--yes-always` answered yes to all of that: on macOS and Linux a new aider version was installed and the run ended before the task began. Aider now runs with `--no-check-update`, `--no-detect-urls`, `--no-show-release-notes` and `--no-show-model-warnings`. If you copied the aider `command` into your config, add them there (#8).
 - `sleepytoken post` reads `GitHub.com` and `HTTPS://WWW.GITHUB.COM` as an issue URL, the same host with different case. Before, only lowercase `github.com` was a target.
 - `sleepytoken post` takes `/Issues/` and `/PULL/` in an issue URL, as GitHub's path does in any case. Before, only lowercase `issues` and `pull` were a target.
 - `sources.skip_issues` takes an issue URL with no scheme, like `github.com/me/app/issues/12`, as the browser sometimes copies it. Before, that entry was named as ignored and the issue still came up.

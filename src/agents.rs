@@ -271,6 +271,12 @@ const BUILTINS: &[Builtin] = &[
             // `--yes-always` would otherwise answer yes to adding `.aider*` to the repository's
             // own `.gitignore`. sleepytoken keeps aider's files out of its checkpoints itself.
             "--no-gitignore",
+            // It would also answer yes to installing a new aider, which ends the run before the task,
+            // to installing Playwright when the prompt has a link, and to opening pages in the browser.
+            "--no-check-update",
+            "--no-detect-urls",
+            "--no-show-release-notes",
+            "--no-show-model-warnings",
             "--message",
             "{prompt}",
         ],
@@ -1020,7 +1026,15 @@ command = ["/bin/echo"]
         assert!(!codex.iter().any(|a| a.contains("network_access")));
         assert!(!argv("gemini").contains(&"yolo".to_string()));
         assert!(!argv("qwen").contains(&"--yolo".to_string()));
-        assert!(argv("aider").contains(&"--no-gitignore".to_string()));
+        for flag in [
+            "--no-gitignore",
+            "--no-check-update",
+            "--no-detect-urls",
+            "--no-show-release-notes",
+            "--no-show-model-warnings",
+        ] {
+            assert!(argv("aider").contains(&flag.to_string()), "{flag}");
+        }
         // An agent with no restricted mode picks with its own command.
         let grok = agents.iter().find(|a| a.name == "grok").unwrap();
         assert_eq!(grok.picking().command, grok.command);

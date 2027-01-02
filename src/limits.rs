@@ -605,6 +605,12 @@ mod tests {
             "aider",
             "You exceeded your current quota, please check your plan and billing details."
         ));
+        // The end of a whole run of Aider 0.86.2 against a server that answers 429: it tries for about
+        // 80 seconds, then exits with 0
+        let aider = agents.iter().find(|a| a.name == "aider").unwrap();
+        let gave_up = "Retrying in 32.0 seconds...\nlitellm.RateLimitError: RateLimitError: OpenAIException - You exceeded your \ncurrent quota, please check your plan and billing details.\nThe API provider has rate limited you. Try again later or check your quotas.\n";
+        assert!(Matcher::new(&aider.limit_patterns).hit(gave_up, ExitStatus::Ok, 3165));
+        assert_eq!(parse_reset(gave_up, Local::now()), None);
         assert!(!hits("aider", "Applied edit to src/main.rs"));
         // A reply that mentions the words mid-line is not a limit (#532)
         assert!(!hits(
